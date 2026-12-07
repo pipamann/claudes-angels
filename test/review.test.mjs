@@ -132,6 +132,15 @@ test("local secrets stay home: ignored agy configuration, files git does not wat
   assert.doesNotMatch(content, /SECRET/);
   assert.deepEqual(gaps, []); // the removal of mcp_config.json shows in the diff
   assert.deepEqual(target.files.map((file) => file.to).filter((file) => file.startsWith("config/")), []);
+
+  // A staged change to a file git no longer watches is named in the report; its disk copy stays home.
+  fs.writeFileSync(path.join(root, "a.js"), "a2\n");
+  git("add", "a.js");
+  git("update-index", "--skip-worktree", "a.js");
+  fs.writeFileSync(path.join(root, "a.js"), "SECRET-4\n");
+  const again = staged(diffTarget({ scope: "auto" }, root));
+  assert.doesNotMatch(again.content, /SECRET/);
+  assert.match(again.gaps.join("\n"), /a\.js \(marked assume-unchanged or skip-worktree in this checkout\)/);
 });
 
 test("what the reviewer cannot see is named, not passed off as reviewed", () => {

@@ -186,7 +186,7 @@ const LEFT_OUT = {
   special: "not a regular file",
   size: `over ${MAX_FILE_BYTES / 1024 / 1024} MB`,
   budget: `past the ${MAX_TOTAL_BYTES / 1024 / 1024} MB copy budget`,
-  unwatched: "git-ignored, or not watched by git in this checkout"
+  unwatched: "marked assume-unchanged or skip-worktree in this checkout"
 };
 // What the report adds where the reader can do something about it.
 const ADVICE = { config: " that could not be quoted", folder: ": review it from inside" };
@@ -200,15 +200,15 @@ export function stageReview(target, workspace) {
   const isCopied = new Set(copied);
   const reasons = new Map(omitted.map(({ to, reason }) => [to, reason]));
   const sources = new Map(target.files.map(({ from, to }) => [to, from]));
-  const deleted = new Set(target.deleted);
+  const unwatched = new Set(target.unwatched);
   const quoted = new Map();
   const unread = [];
   for (const file of target.changed) {
     if (isCopied.has(file)) continue;
-    // On disk but left out, even where git also reports a deletion (git rm --cached keeps the file);
-    // no candidate for the copy at all: git ignores it or does not watch it here; else deleted.
-    const reason = reasons.get(file) ?? (deleted.has(file) ? null : "unwatched");
-    if (!reason) continue; // the diff shows the deletion
+    // Left out of the copy, or never offered to it because git does not watch it here; any other
+    // changed file missing from the copy is gone from disk, and the diff shows that.
+    const reason = reasons.get(file) ?? (unwatched.has(file) ? "unwatched" : null);
+    if (!reason) continue;
     const text = reason === "config" ? readQuotable(sources.get(file)) : null;
     if (text !== null) quoted.set(file, `### ${file}\n\`\`\`\n${text.trimEnd()}\n\`\`\``);
     else unread.push(`${target.pathMap?.[file] ?? file} (${LEFT_OUT[reason]}${ADVICE[reason] ?? ""})`);
@@ -231,18 +231,22 @@ export function stageReview(target, workspace) {
   return { content, gaps };
 }
 
-// The tracked files as they are on disk (and the untracked ones, when uncommitted work is under
-// review), changed files first so they get the size budget first. Git-ignored files never go in, nor
-// do files git was told to stop watching (assume-unchanged, skip-worktree): what is on disk there may
-// be local, such as credentials, and belongs to no change git reports.
-function repositoryFiles(root, changed, { untracked }) {
-  const listed = gitPaths(root, ["ls-files", "-v", "--cached", ...(untracked ? ["--others", "--exclude-standard"] : [])]);
-  const all = listed.filter((entry) => !/^[a-zS] /.test(entry)).map((entry) => entry.slice(2));
-  const first = new Set(changed);
-  return [...all.filter((file) => first.has(file)), ...all.filter((file) => !first.has(file))].map((file) => ({ from: path.join(root, file), to: file }));
+// What git lists here, as it is on disk: the tracked files, plus the untracked ones that are not ignored
+// when uncommitted work is under review. Files git was told to stop watching (assume-unchanged,
+// skip-worktree) come back apart: what is on disk there may be local, such as credentials, and belongs
+// to no change git reports, so it never goes into the copy.
+function repositoryFiles(root, { untracked }) {
+  const entries = gitPaths(root, ["ls-files", "-v", "--cached", ...(untracked ? ["--others", "--exclude-standard"] : [])]);
+  const paths = (keep) => entries.filter(keep).map((entry) => entry.slice(2));
+  const isUnwatched = (entry) => /^[a-zS] /.test(entry);
+  return { files: paths((entry) => !isUnwatched(entry)), unwatched: paths(isUnwatched), untracked: paths((entry) => entry.startsWith("? ")) };
 }
 
-const deletedPaths = (root, args) => gitPaths(root, ["diff", "--name-only", "--diff-filter=D", ...args, "--"]);
+// Changed files first, so they get the copy's size budget and the file list first.
+function copyOrder(root, files, changed) {
+  const first = new Set(changed);
+  return [...files.filter((file) => first.has(file)), ...files.filter((file) => !first.has(file))].map((file) => ({ from: path.join(root, file), to: file }));
+}
 
 const DIFF_EVIDENCE = "The diff below is the change under review and your primary evidence. Read the code around each hunk in the workspace before judging it.";
 const FILE_EVIDENCE =
@@ -250,17 +254,17 @@ const FILE_EVIDENCE =
   "For a plan or spec, check whether it is correct and complete and would actually work, and test its claims against the source files in the workspace.";
 
 function workingTreeTarget(root) {
-  const untracked = gitPaths(root, ["ls-files", "--others", "--exclude-standard"]);
-  const changed = [...new Set([...gitPaths(root, ["diff", "--name-only", "--cached", "--"]), ...gitPaths(root, ["diff", "--name-only", "--"]), ...untracked])];
+  const listed = repositoryFiles(root, { untracked: true });
+  const changed = [...new Set([...gitPaths(root, ["diff", "--name-only", "--cached", "--"]), ...gitPaths(root, ["diff", "--name-only", "--"]), ...listed.untracked])];
   // Apart, because a staged change that the working tree undoes again still goes into the next commit.
   const staged = readDiff(root, ["--cached"]);
   const unstaged = readDiff(root, []);
   return {
     label: "uncommitted changes",
     evidence: DIFF_EVIDENCE,
-    files: repositoryFiles(root, changed, { untracked: true }),
+    files: copyOrder(root, listed.files, changed),
     changed,
-    deleted: [...deletedPaths(root, ["--cached"]), ...deletedPaths(root, [])],
+    unwatched: listed.unwatched,
     cut: staged.cut || unstaged.cut,
     sections: [
       section("Git Status", capText(git(root, ["status", "--short", "--untracked-files=all"]), 50 * 1024, "status")),
@@ -299,13 +303,14 @@ export function diffTarget(options, cwd = process.cwd()) {
   const label = branch ? `branch changes since ${ref}` : `last commit ${git(root, ["log", "-1", "--format=%h %s"]).trim()}`;
   const changed = gitPaths(root, ["diff", "--name-only", base, "HEAD", "--"]);
   if (changed.length === 0) throw new Error(`there are no changes in ${label}. Use --scope last-commit, or --base <ref> for an older starting point.`);
+  const listed = repositoryFiles(root, { untracked: false });
   const diff = readDiff(root, [base, "HEAD"]);
   return {
     label,
     evidence: DIFF_EVIDENCE,
-    files: repositoryFiles(root, changed, { untracked: false }),
+    files: copyOrder(root, listed.files, changed),
     changed,
-    deleted: deletedPaths(root, [base, "HEAD"]),
+    unwatched: listed.unwatched,
     cut: diff.cut,
     sections: [
       section("Commits", git(root, ["log", "--oneline", ...(branch ? [`${base}..HEAD`] : ["-1"]), "--"])),
@@ -351,7 +356,7 @@ export function fileTarget(paths, cwd = process.cwd()) {
     evidence: FILE_EVIDENCE,
     files,
     changed: files.map((file) => file.to),
-    deleted: [],
+    unwatched: [],
     cut: false,
     sections: [],
     pathMap
