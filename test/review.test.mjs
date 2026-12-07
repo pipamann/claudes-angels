@@ -344,28 +344,29 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'
 test("a run counts only when agy finished it, and a failed one says why", () => {
   const output = (result) => `${JSON.stringify({ event: "step_update" })}\n${JSON.stringify({ event: "result", result })}\n`;
   assert.equal(runOutcome({ code: 0, stdout: output({ status: "SUCCESS", response: "ok" }), stderr: "" }).ok, true);
-  assert.match(runOutcome({ error: new Error("spawn agy ENOENT"), stdout: "", stderr: "" }).message, /could not be started: spawn agy ENOENT/);
+  const why = (run) => whyNoReview(run, 10, null);
+  assert.match(why(runOutcome({ error: new Error("spawn agy ENOENT"), stdout: "", stderr: "" })), /could not be started: spawn agy ENOENT/);
   assert.equal(runOutcome({ code: 1, stdout: output({ status: "ERROR", finished_reason: "print_timeout" }), stderr: "" }).timedOut, true);
-  assert.match(runOutcome({ code: null, signal: "SIGKILL", stdout: "", stderr: "" }).message, /stopped by SIGKILL/);
+  assert.match(why(runOutcome({ code: null, signal: "SIGKILL", stdout: "", stderr: "" })), /stopped without finishing the run \(stopped by SIGKILL\)/);
   const failed = runOutcome({
     code: 1,
     stdout: `quota exhausted\n${output({ status: "ERROR", denied_actions: [{ action: "read_file", display_name: "ReadFile" }] })}`,
     stderr: "warning: slow disk\n"
   });
   assert.equal(failed.ok, false);
-  assert.match(failed.message, /exit code 1, status ERROR/);
-  assert.match(failed.message, /warning: slow disk\nquota exhausted/); // stderr no longer hides the rest
-  assert.doesNotMatch(failed.message, /step_update/);
-  assert.match(failed.message, /Blocked along the way: read_file \(ReadFile\)/);
+  assert.match(why(failed), /exit code 1, status ERROR/);
+  assert.match(why(failed), /warning: slow disk\nquota exhausted/); // stderr no longer hides the rest
+  assert.doesNotMatch(why(failed), /step_update/);
+  assert.match(why(failed), /Blocked along the way: read_file \(ReadFile\)/);
+  assert.match(why(failed), /quota looks used up/); // no error reported: the advice follows the quote
   // agy's own error comes last, so a long stderr cannot push it out of the quote.
   const noisy = runOutcome({ code: 1, stdout: output({ status: "ERROR", error: "unknown model x" }), stderr: Array.from({ length: 20 }, (_, i) => `log ${i}`).join("\n") });
-  assert.match(noisy.message, /log 19\nunknown model x\n```/);
-  assert.match(noisy.said, /^log 0\n/);
+  assert.match(why(noisy), /log 19\nunknown model x\n```/);
   // The advice follows the error agy reported, not a word somewhere in its log.
-  const advice = whyNoReview(runOutcome({ code: 1, stdout: output({ status: "ERROR", error: "unknown model x" }), stderr: "authentication ok\n" }), 10, null);
+  const advice = why(runOutcome({ code: 1, stdout: output({ status: "ERROR", error: "unknown model x" }), stderr: "authentication ok\n" }));
   assert.match(advice, /`agy models` lists the models/);
   assert.doesNotMatch(advice, /not signed in/);
-  assert.match(whyNoReview(runOutcome({ code: 1, stdout: "", stderr: "quota exceeded\n" }), 10, null), /quota looks used up/);
+  assert.doesNotMatch(why(runOutcome({ code: 1, stdout: output({ status: "ERROR", error: "context too long" }), stderr: "authentication ok\n" })), /not signed in/);
 });
 
 test("the command reports a finished review, and a failed run never passes for one", () => {

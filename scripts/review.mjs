@@ -197,34 +197,32 @@ const ADVICE = { config: " that could not be quoted", folder: ": review it from 
 // the report never passes it off as reviewed. A deleted file needs no copy: the diff shows it.
 export function stageReview(target, workspace) {
   const { copied, omitted } = stageWorkspace(workspace, target.files);
-  const isCopied = new Set(copied);
-  const reasons = new Map(omitted.map(({ to, reason }) => [to, reason]));
+  const isChanged = new Set(target.changed);
+  // What exists but is not in the copy, and why: left out by it, or never offered to it because git does
+  // not watch it here. Changed files first, so no cut hides them.
+  const skipped = new Map(
+    [...omitted, ...target.unwatched.map((to) => ({ to, reason: "unwatched" }))]
+      .sort((a, b) => Number(isChanged.has(b.to)) - Number(isChanged.has(a.to)))
+      .map(({ to, reason }) => [to, reason])
+  );
   const sources = new Map(target.files.map(({ from, to }) => [to, from]));
-  const unwatched = new Set(target.unwatched);
   const quoted = new Map();
   const unread = [];
   for (const file of target.changed) {
-    if (isCopied.has(file)) continue;
-    // Left out of the copy, or never offered to it because git does not watch it here; any other
-    // changed file missing from the copy is gone from disk, and the diff shows that.
-    const reason = reasons.get(file) ?? (unwatched.has(file) ? "unwatched" : null);
+    const reason = skipped.get(file);
     if (!reason) continue;
     const text = reason === "config" ? readQuotable(sources.get(file)) : null;
     if (text !== null) quoted.set(file, `### ${file}\n\`\`\`\n${text.trimEnd()}\n\`\`\``);
     else unread.push(`${target.pathMap?.[file] ?? file} (${LEFT_OUT[reason]}${ADVICE[reason] ?? ""})`);
   }
-  const isChanged = new Set(target.changed);
   const listedChanged = copied.filter((file) => isChanged.has(file)).length;
   const gaps = [
     ...(target.cut ? [`the diff is longer than ${MAX_DIFF_BYTES / 1024} KB and was cut off`] : []),
     ...(listedChanged > MAX_LISTED_FILES ? [`${listedChanged} changed files, and the reviewer's file list stops at ${MAX_LISTED_FILES}`] : []),
     ...(unread.length ? [`changed files the reviewer could not read, seen in the diff at most: ${listSome(unread)}`] : [])
   ];
-  // The reviewer learns what exists but cannot be read, so a missing import is not mistaken for a bug;
-  // changed files first, so the cut at 200 never hides them.
-  const leftOut = [...omitted, ...[...unwatched].map((to) => ({ to, reason: "unwatched" }))]
-    .sort((a, b) => Number(isChanged.has(b.to)) - Number(isChanged.has(a.to)))
-    .map(({ to, reason }) => `${to} (${LEFT_OUT[reason]}${quoted.has(to) ? ", quoted above" : ""})`);
+  // The reviewer learns what exists but cannot be read, so a missing import is not mistaken for a bug.
+  const leftOut = [...skipped].map(([to, reason]) => `${to} (${LEFT_OUT[reason]}${quoted.has(to) ? ", quoted above" : ""})`);
   const content = [
     ...target.sections,
     ...(quoted.size ? [section("Changed agy configuration (kept out of the workspace, where agy would load it; current text)", [...quoted.values()].join("\n\n"))] : []),
@@ -444,8 +442,15 @@ function hint(text, apiKey) {
 // Why a run left no review, and what to do about it.
 export function whyNoReview(run, timeoutMin, apiKey) {
   if (run.timedOut) return `Gemini did not finish within ${timeoutMin} minutes. Give it more time with --timeout-min, or less to review with --scope, --base or --file.`;
-  // The error agy reported names the cause; the rest of what it said is the fallback.
-  if (!run.ok) return run.message + (hint(run.reported ?? "", apiKey) || hint(run.said || run.message, apiKey));
+  if (run.spawnError) return `agy could not be started: ${run.spawnError}`;
+  if (!run.ok) {
+    // The end of what agy said, with the error it reported last, where the cut keeps it. The advice
+    // follows that error when there is one, else only what the quote shows.
+    const tail = [run.output, run.reported].filter(Boolean).join("\n").split("\n").slice(-15).join("\n").slice(-3000);
+    const quote = tail && `\n\n\`\`\`text\n${tail}\n\`\`\``;
+    const blocked = run.denied.length ? `\n\nBlocked along the way: ${run.denied.join(", ")}.` : "";
+    return `agy stopped without finishing the run (${run.how}).${quote}${blocked}${hint(run.reported || tail, apiKey)}`;
+  }
   // A denied rule only returns an error to the model, but an action agy has to ask about, such as a
   // read outside the workspace, ends a headless run.
   const blocked = run.denied.length ? `Gemini tried a blocked action (${run.denied.join(", ")}), which ends a headless agy run. Running the review again usually works.` : "";

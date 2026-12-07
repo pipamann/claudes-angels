@@ -279,25 +279,25 @@ function readOutput(stdout) {
   return { result: events.findLast((event) => event.event === "result")?.result ?? null, other };
 }
 
-// What became of a run: { ok: true, result } when agy finished it, else { ok: false, message } with
-// timedOut when it ran out of time, or with reported, the error agy's result event names, and said, all
-// agy said about the failure (message quotes its end).
-// Both carry the token usage and the actions agy refused.
+// What became of a run, as data: ok with the result when agy finished it; else spawnError, timedOut, or
+// how it stopped (exit code or signal, the result event's status) with the error that event reports and
+// the rest of what agy said (stderr, output lines that are no progress events). All carry the token
+// usage and the actions agy refused.
 export function runOutcome({ code, signal = null, stdout, stderr, timedOut = false, error = null }) {
   const { result, other } = readOutput(stdout);
   const outcome = { usage: result?.usage ?? null, denied: (result?.denied_actions ?? []).map((action) => `${action.action} (${action.display_name})`) };
-  if (error) return { ...outcome, ok: false, message: `agy could not be started: ${error.message}` };
-  if (timedOut || result?.finished_reason === "print_timeout") return { ...outcome, ok: false, timedOut: true, message: "agy ran out of time." };
+  if (error) return { ...outcome, ok: false, spawnError: error.message };
+  if (timedOut || result?.finished_reason === "print_timeout") return { ...outcome, ok: false, timedOut: true };
   if (code === 0 && !signal && result?.status === "SUCCESS") return { ...outcome, ok: true, result };
-  const how = signal ? `stopped by ${signal}` : `exit code ${code}`;
-  const status = result ? `, status ${result.status}${result.finished_reason ? ` (${result.finished_reason})` : ""}` : "";
-  // Its stderr, the output lines that are no progress events, and last, where the quote's cut keeps it,
-  // the error its result event reports (agy 1.5.25 puts an unknown model there and on stderr).
-  const reported = typeof result?.error === "string" ? result.error : result?.error ? JSON.stringify(result.error) : "";
-  const said = [stderr.trim(), ...other, reported].filter(Boolean).join("\n");
-  const quote = said ? `\n\n\`\`\`text\n${said.split("\n").slice(-15).join("\n").slice(-3000)}\n\`\`\`` : "";
-  const blocked = outcome.denied.length ? `\n\nBlocked along the way: ${outcome.denied.join(", ")}.` : "";
-  return { ...outcome, ok: false, reported, said, message: `agy stopped without finishing the run (${how}${status}).${quote}${blocked}` };
+  const status = result ? [`status ${result.status}${result.finished_reason ? ` (${result.finished_reason})` : ""}`] : [];
+  return {
+    ...outcome,
+    ok: false,
+    how: [signal ? `stopped by ${signal}` : `exit code ${code}`, ...status].join(", "),
+    // agy 1.5.25 names an unknown model here, and on stderr.
+    reported: typeof result?.error === "string" ? result.error : result?.error ? JSON.stringify(result.error) : "",
+    output: [stderr.trim(), ...other].filter(Boolean).join("\n")
+  };
 }
 
 // Runs agy once in a staged sandbox (see makeSandbox and stageWorkspace) and returns runOutcome.
