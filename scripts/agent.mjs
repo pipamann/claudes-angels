@@ -13,7 +13,8 @@
 // - It reads only inside the copy and agy's own files: agy runs in its standard mode, which refuses
 //   every other read in a headless run (the auto mode it would pick reads anywhere), and that ends the run.
 // - Deny rules block shell commands, file writes, URL fetches and MCP tools; a denied call only
-//   returns an error to the model. agy's web search cannot be switched off: its queries go to Google,
+//   returns an error to the model. agy's Python tool (run_workflow) is refused by them as well
+//   (tested with agy 1.5.25). agy's web search cannot be switched off: its queries go to Google,
 //   like the code itself.
 // - Paid AI credits stay off, so a used-up plan stops instead of costing money.
 
@@ -45,7 +46,7 @@ export function isAgentConfig(relativePath) {
 // important files come first: they get the size budget first, and the first entry for a path wins.
 // Returns the paths that were left out.
 export function copyIntoWorkspace(workspace, files) {
-  const left = { config: [], size: [] };
+  const left = { config: [], size: [], links: [] };
   const seen = new Set();
   let total = 0;
   for (const { from, to } of files) {
@@ -59,8 +60,12 @@ export function copyIntoWorkspace(workspace, files) {
     }
     let stat;
     try {
-      if (fs.realpathSync(from) !== from) continue; // a symlink somewhere on the path
-      stat = fs.statSync(from);
+      stat = fs.lstatSync(from);
+      // A symlink, or a path through one, is never followed; a dangling one counts too.
+      if (stat.isSymbolicLink() || fs.realpathSync(from) !== from) {
+        left.links.push(to);
+        continue;
+      }
     } catch {
       continue; // deleted in the working tree
     }
@@ -101,10 +106,11 @@ function agySettings({ home, model, onPlan }) {
   };
 }
 
-function leftOutNote({ config, size }) {
+function leftOutNote({ config, size, links }) {
   const list = (paths) => `${paths.slice(0, 50).join(", ")}${paths.length > 50 ? ` and ${paths.length - 50} more` : ""}`;
   return (
     (size.length ? `\n\nLeft out of the workspace for size (over 2 MB, or past the 300 MB budget): ${list(size)}.` : "") +
+    (links.length ? `\n\nLeft out of the workspace because they are symlinks, which are never followed: ${list(links)}.` : "") +
     (config.length ? `\n\nLeft out of the workspace because agy would load them as its own configuration: ${list(config)}. Judge them from the diff and from any section above that quotes them.` : "")
   );
 }

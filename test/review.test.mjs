@@ -16,9 +16,14 @@ const tempDir = () => {
   return dir;
 };
 
+// The fixture repositories must not depend on this machine's git setup, such as commit signing or hooks.
+const gitConfig = path.join(tempDir(), "gitconfig");
+fs.writeFileSync(gitConfig, "[user]\n\tname = t\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n");
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" });
+
 function repo(files) {
   const root = tempDir();
-  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: root, stdio: "pipe" });
+  const git = (...args) => execFileSync("git", args, { cwd: root, stdio: "pipe" });
   git("init", "-q");
   for (const [name, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
@@ -51,6 +56,8 @@ test("quoted words stay together, and flags end at the first other word", () => 
   assert.throws(() => parseArgs(["review", "--base", "--all"]), /not a git ref/);
   // A mistyped flag must not become focus text and widen the review to the whole repository.
   assert.deepEqual(parseArgs(["review", "--file=PLAN.md"]).files, ["PLAN.md"]);
+  const inline = parseArgs(["review", ...splitWords(`--file="my plan.md" --effort='high' look`)]);
+  assert.deepEqual([inline.files, inline.effort, inline.focus], [["my plan.md"], "high", "look"]);
   assert.throws(() => parseArgs(["review", "--files", "PLAN.md"]), /unknown option --files/);
   assert.equal(parseArgs(["review", "--", "--odd", "focus"]).focus, "--odd focus");
 });
@@ -88,6 +95,8 @@ test("uncommitted changes: changed files first, ignored files and agy configurat
   const paths = target.files.map((file) => file.to);
   assert.deepEqual(paths.slice(0, 3).sort(), [".agents/hooks.json", "new.js", "src/b.js"]);
   assert.ok(!paths.includes(".env"));
+  const listing = target.content.split("## Files In The Workspace")[1];
+  assert.ok(listing.indexOf("src/b.js") < listing.indexOf("src/a.js"), "changed files lead the list");
   assert.match(target.content, /touch \/tmp\/x/); // changed agy configuration is quoted in the prompt instead
 
   const workspace = path.join(tempDir(), "workspace");
@@ -120,9 +129,20 @@ test("what the reviewer cannot see is named, not passed off as reviewed", () => 
   fs.mkdirSync(path.join(root, "vendored"));
   execFileSync("git", ["init", "-q"], { cwd: path.join(root, "vendored") });
   fs.writeFileSync(path.join(root, "vendored/b.js"), "b\n");
+  for (let i = 0; i <= 2000; i++) fs.writeFileSync(path.join(root, `gen-${i}.txt`), "x\n");
   const { gaps } = diffTarget({ scope: "auto" }, root);
   assert.match(gaps.join("\n"), /too large or unreadable to quote: \.agents\/hooks\.json/);
   assert.match(gaps.join("\n"), /nested repositories .*vendored/);
+  assert.match(gaps.join("\n"), /\d+ changed files, and the reviewer's file list stops at 2000/);
+});
+
+test("a folder replaced by a file is reviewed like any other change", () => {
+  const { root } = repo({ "lib/a.js": "a\n", "b.js": "b\n" });
+  fs.rmSync(path.join(root, "lib"), { recursive: true });
+  fs.writeFileSync(path.join(root, "lib"), "now a file\n");
+  const target = diffTarget({ scope: "auto" }, root);
+  assert.ok(target.changed.includes("lib/a.js") && target.changed.includes("lib"));
+  assert.deepEqual(target.gaps, []);
 });
 
 test("a staged change shows even when the working tree undoes it", () => {
@@ -196,8 +216,10 @@ test("symlinks are never followed", () => {
   assert.throws(() => fileTarget(["link.txt"], root), /symlink/);
   const workspace = path.join(tempDir(), "workspace");
   fs.mkdirSync(workspace);
-  copyIntoWorkspace(workspace, [{ from: path.join(root, "link.txt"), to: "link.txt" }]);
+  fs.symlinkSync(path.join(root, "gone.txt"), path.join(root, "dangling.txt"));
+  const left = copyIntoWorkspace(workspace, ["link.txt", "dangling.txt"].map((name) => ({ from: path.join(root, name), to: name })));
   assert.ok(!fs.existsSync(path.join(workspace, "link.txt")));
+  assert.deepEqual(left.links, ["link.txt", "dangling.txt"]);
 });
 
 test("named files keep their repository path; others get a folder no kept path uses", () => {
@@ -277,8 +299,8 @@ echo "{\\"event\\":\\"result\\",\\"result\\":{\\"status\\":\\"SUCCESS\\",\\"resp
   const { root } = repo({ "a.js": "a\n" });
   fs.writeFileSync(path.join(root, "a.js"), "b\n");
   const script = fileURLToPath(new URL("../scripts/review.mjs", import.meta.url));
-  const cli = (key) =>
-    spawnSync(process.execPath, [script, "review"], { cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, GEMINI_REVIEW_API_KEY: key } });
+  const cli = (key, args = [], input = "") =>
+    spawnSync(process.execPath, [script, "review", ...args], { cwd: root, encoding: "utf8", input, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, GEMINI_REVIEW_API_KEY: key } });
   const ok = cli("ok");
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /Verdict: approve\n\nLooks fine\./);
@@ -286,4 +308,12 @@ echo "{\\"event\\":\\"result\\",\\"result\\":{\\"status\\":\\"SUCCESS\\",\\"resp
   const failed = cli("fail");
   assert.equal(failed.status, 1);
   assert.match(failed.stdout, /failed: agy stopped without a review \(exit code 1, status ERROR \(error\)\)/);
+
+  // A new symlink has no diff and stays out of the copy, so the report says it was not reviewed.
+  fs.symlinkSync("a.js", path.join(root, "link.js"));
+  assert.match(cli("ok").stdout, /Not fully reviewed: changed files the reviewer's copy left out \(over 2 MB, or symlinks\), seen in the diff at most: link\.js\./);
+  // The slash commands pass their arguments on stdin, where a quoted inline value stays one word.
+  fs.writeFileSync(path.join(root, "my plan.md"), "plan\n");
+  const named = cli("ok", ["--args-stdin"], `--file="my plan.md" check the steps\n`);
+  assert.match(named.stdout, /Target: files as they stand: my plan\.md\n/);
 });

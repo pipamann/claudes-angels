@@ -82,10 +82,12 @@ The reviewer reads code you may not trust yet, such as a stranger's pull request
 
 - **A throwaway copy.** It works on a copy of the files git tracks, plus your new files when uncommitted work is
   reviewed. Git-ignored files such as `.env`, the `.git` folder, symlinks and files over 2 MB never go in, and the
-  copy is deleted afterwards.
+  copy is deleted afterwards. When part of a change stayed out of the reviewer's sight (a diff cut off at 300 KB,
+  a changed symlink or large file, a nested repository), the report ends with a "Not fully reviewed" line.
 - **Read-only, and only the copy.** It reads the files in that copy and agy's own built-in files. agy refuses any
   other read, which ends the run: the plugin runs it in its standard mode, because the auto mode agy would pick
-  on its own reads anywhere. Shell commands, file changes, fetching URLs and MCP tools are blocked.
+  on its own reads anywhere. Shell commands, Python scripts (agy's `run_workflow` tool), file changes, fetching
+  URLs and MCP tools are blocked.
 - **None of your Antigravity setup.** It starts with an empty agy home folder, so your MCP servers, plugins,
   skills and hooks don't load. On a plan, agy reads its login from the macOS keychain as usual; the plugin never
   touches the token.
@@ -113,7 +115,7 @@ traffic for that.
 
 `node --test` checks the parts that keep the reviewer boxed in and decide what it sees: what goes into the copy,
 symlinks, Antigravity configuration in any spelling, git edge cases (staged changes, shallow clones, unrelated
-branches), and, with a stand-in for agy, what agy gets: its own HOME, only absolute PATH entries, the prompt on
+branches, a folder replaced by a file), and, with a stand-in for agy, what agy gets: its own HOME, only absolute PATH entries, the prompt on
 stdin, and the standard mode.
 
 ## License

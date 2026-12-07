@@ -51,9 +51,10 @@ export function readArgs(argv) {
   return [...argv.slice(0, -1), ...splitWords(fs.readFileSync(0, "utf8"))];
 }
 
-// Splits like a shell does for quotes: "a b" and 'a b' stay one word.
+// Splits like a shell does for quotes: "a b", 'a b' and --file="a b" stay one word. A quote inside a
+// word, such as the apostrophe in don't, stays text.
 export function splitWords(text) {
-  return (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((word) => word.replace(/^(["'])([\s\S]*)\1$/, "$2"));
+  return [...text.matchAll(/(--[\w-]+=)?(["'])([\s\S]*?)\2|\S+/g)].map(([word, flag = "", quote, inner]) => (quote ? flag + inner : word));
 }
 
 const FLAGS = { "--scope": "scope", "--base": "base", "--file": "files", "--model": "model", "--effort": "effort", "--timeout-min": "timeoutMin" };
@@ -153,14 +154,17 @@ const section = (heading, body) => `## ${heading}\n\n${body.trim() || "(none)"}\
 function capText(text, maxBytes, what) {
   return Buffer.byteLength(text) <= maxBytes ? text : `${Buffer.from(text).subarray(0, maxBytes).toString()}\n\n[${what} cut off at ${maxBytes / 1024} KB; read the files in the workspace]`;
 }
-// Read only up to the cap, so a huge generated change never has to fit in memory.
+// The bytes that changed, read only up to the cap, so a huge generated change never has to fit in
+// memory. No diff helper the repository names runs (external diff, textconv).
+const PLAIN_DIFF = ["--no-ext-diff", "--no-textconv"];
 function readDiff(root, args) {
-  const text = git(root, ["diff", "--no-ext-diff", ...args, "--"], MAX_DIFF_BYTES);
+  const text = git(root, ["diff", ...PLAIN_DIFF, ...args, "--"], MAX_DIFF_BYTES);
   return { text: capText(text, MAX_DIFF_BYTES, "diff"), cut: Buffer.byteLength(text) > MAX_DIFF_BYTES };
 }
 
+// In the order given, changed files first, so a long list never pushes them out.
 function fileList(paths) {
-  const shown = [...new Set(paths)].sort();
+  const shown = [...new Set(paths)];
   return shown.slice(0, MAX_LISTED_FILES).join("\n") + (shown.length > MAX_LISTED_FILES ? `\n[${shown.length - MAX_LISTED_FILES} more files not listed]` : "");
 }
 
@@ -197,8 +201,18 @@ function quoteAgentConfig(changed, files) {
 function coverageGaps(root, changed, diffs, config) {
   const gaps = [];
   if (diffs.some((diff) => diff.cut)) gaps.push(`the diff is longer than ${MAX_DIFF_BYTES / 1024} KB and was cut off`);
+  if (changed.length > MAX_LISTED_FILES) gaps.push(`${changed.length} changed files, and the reviewer's file list stops at ${MAX_LISTED_FILES}`);
   if (config.unquoted.length) gaps.push(`agy configuration too large or unreadable to quote: ${config.unquoted.join(", ")}`);
-  const nested = changed.filter((file) => fs.lstatSync(path.join(root, file), { throwIfNoEntry: false })?.isDirectory());
+  // A changed path that is a folder on disk is a submodule or a repository of its own. Under a folder
+  // that a file replaced, lstat fails with ENOTDIR, which throwIfNoEntry does not cover.
+  const isFolder = (file) => {
+    try {
+      return fs.lstatSync(path.join(root, file)).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const nested = changed.filter(isFolder);
   if (nested.length) gaps.push(`changes inside submodules or nested repositories (review them from inside): ${nested.join(", ")}`);
   return gaps;
 }
@@ -283,7 +297,7 @@ export function diffTarget(options, cwd = process.cwd()) {
     gaps: coverageGaps(root, changed, [diff], config),
     content: [
       section("Commits", git(root, ["log", "--oneline", ...(branch ? [`${base}..HEAD`] : ["-1"]), "--"])),
-      section("Diff Stat", git(root, ["diff", "--stat", base, "HEAD", "--"])),
+      section("Diff Stat", git(root, ["diff", "--stat", ...PLAIN_DIFF, base, "HEAD", "--"])),
       section("Diff", diff.text),
       ...config.sections,
       section("Files In The Workspace", fileList(files.map((file) => file.to)))
@@ -450,8 +464,8 @@ async function main() {
     };
     review.findings = review.findings.map((finding) => ({ ...finding, file: realPath(finding.file) }));
     // The verdict covers only what the reviewer could see.
-    const unseen = run.left.size.filter((file) => target.changed.includes(file)).map(realPath);
-    const gaps = [...target.gaps, ...(unseen.length ? [`changed files too large for the reviewer's copy, seen in the diff at most: ${unseen.join(", ")}`] : [])];
+    const unseen = [...run.left.size, ...run.left.links].filter((file) => target.changed.includes(file)).map(realPath);
+    const gaps = [...target.gaps, ...(unseen.length ? [`changed files the reviewer's copy left out (over 2 MB, or symlinks), seen in the diff at most: ${unseen.join(", ")}`] : [])];
     const coverage = gaps.length ? `\n\nNot fully reviewed: ${gaps.join("; ")}.` : "";
     process.stdout.write(`${render(title, target.label, review)}${coverage}\n\n${footer}\n`);
   } catch (error) {
