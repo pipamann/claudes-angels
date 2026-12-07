@@ -1,0 +1,21 @@
+{
+  "name": "cross-model-review",
+  "description": "Claude Code writes, Codex and Gemini review: a Gemini review plugin and the workflow rules that have Claude get every change checked by other models.",
+  "owner": {
+    "name": "pipamann",
+    "url": "https://github.com/pipamann"
+  },
+  "plugins": [
+    {
+      "name": "gemini",
+      "source": "./",
+      "description": "Gemini reviews for Claude Code: a bug review and a big-picture review (best practice, a simpler way, overbuilt parts) of your changes or plans, with Gemini 4 Neon as a read-only agent in Google's Antigravity CLI.",
+      "author": {
+        "name": "pipamann"
+      },
+      "repository": "https://github.com/pipamann/cross-model-review",
+      "license": "Apache-2.0",
+      "keywords": ["gemini", "antigravity", "code-review", "second-opinion", "codex", "multi-model"]
+    }
+  ]
+}

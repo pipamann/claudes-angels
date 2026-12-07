@@ -1,0 +1,7 @@
+cross-model-review
+Copyright 2026 pipamann
+
+This product includes material adapted from codex-plugin-cc
+(https://github.com/openai/codex-plugin-cc), Copyright 2026 OpenAI, licensed under the
+Apache License, Version 2.0: the review output schema (schemas/review.schema.json, without its $schema line)
+and the structure of the review prompts (prompts/, rewritten for Gemini).
