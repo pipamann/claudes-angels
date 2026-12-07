@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isAgentConfig, MAX_FILE_BYTES, runAgent } from "./agent.mjs";
+import { isAgentConfig, makeSandbox, MAX_FILE_BYTES, MAX_TOTAL_BYTES, runAgent, stageWorkspace } from "./agent.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TITLES = { review: "Gemini Review", "big-picture": "Gemini Big-Picture Review" };
@@ -164,9 +164,9 @@ function readDiff(root, args) {
 
 // In the order given, changed files first, so a long list never pushes them out.
 function fileList(paths) {
-  const shown = [...new Set(paths)];
-  return shown.slice(0, MAX_LISTED_FILES).join("\n") + (shown.length > MAX_LISTED_FILES ? `\n[${shown.length - MAX_LISTED_FILES} more files not listed]` : "");
+  return paths.slice(0, MAX_LISTED_FILES).join("\n") + (paths.length > MAX_LISTED_FILES ? `\n[${paths.length - MAX_LISTED_FILES} more files not listed]` : "");
 }
+const listSome = (items, max = 50) => items.slice(0, max).join(", ") + (items.length > max ? ` and ${items.length - max} more` : "");
 
 function readQuotable(file) {
   try {
@@ -180,41 +180,50 @@ function readQuotable(file) {
   }
 }
 
-// Changed agy configuration stays out of the workspace (agy would load it), so its text goes into the
-// prompt instead: an untracked file of that kind has no diff either. Only files of the reviewed
-// snapshot count, so a git-ignored local file of the same name never leaves the machine; a deleted one
-// shows in the diff. Returns the prompt section and the files that could not be quoted.
-function quoteAgentConfig(changed, files) {
-  const snapshot = new Map(files.map((file) => [file.to, file.from]));
+// What a changed file that stayed out of the copy is, for the report.
+const LEFT_OUT = {
+  config: "agy configuration that could not be quoted",
+  symlink: "a symlink",
+  folder: "a nested repository or submodule: review it from inside",
+  special: "not a regular file",
+  size: `over ${MAX_FILE_BYTES / 1024 / 1024} MB`,
+  budget: `past the ${MAX_TOTAL_BYTES / 1024 / 1024} MB copy budget`,
+  unwatched: "git-ignored, or not watched by git in this checkout"
+};
+
+// Copies the files under review into the workspace, then builds the review input from what actually
+// went in: the file list holds exactly the copied files, changed agy configuration (kept out, where agy
+// would load it) is quoted, and every other changed file the copy left out becomes a coverage gap, so
+// the report never passes it off as reviewed. A deleted file needs no copy: the diff shows it.
+export function stageReview(target, workspace) {
+  const { copied, omitted } = stageWorkspace(workspace, target.files);
+  const isCopied = new Set(copied);
+  const reasons = new Map(omitted.map(({ to, reason }) => [to, reason]));
+  const sources = new Map(target.files.map(({ from, to }) => [to, from]));
+  const deleted = new Set(target.deleted);
   const quoted = [];
-  const unquoted = [];
-  for (const file of changed.filter((file) => isAgentConfig(file) && snapshot.has(file) && fs.existsSync(snapshot.get(file)))) {
-    const text = readQuotable(snapshot.get(file));
-    if (text === null) unquoted.push(file);
+  const unread = [];
+  for (const file of target.changed) {
+    if (isCopied.has(file) || deleted.has(file)) continue;
+    // A changed file that was no candidate for the copy at all: git ignores it or does not watch it here.
+    const reason = reasons.get(file) ?? "unwatched";
+    const text = reason === "config" ? readQuotable(sources.get(file)) : null;
+    if (text === null) unread.push(`${target.pathMap?.[file] ?? file} (${LEFT_OUT[reason]})`);
     else quoted.push(`### ${file}\n\`\`\`\n${text.trimEnd()}\n\`\`\``);
   }
-  const sections = quoted.length ? [section("Changed agy configuration (kept out of the workspace, where agy would load it; current text)", quoted.join("\n\n"))] : [];
-  return { sections, unquoted };
-}
-
-// What the reviewer cannot have seen, so the report does not pass it off as reviewed.
-function coverageGaps(root, changed, diffs, config) {
-  const gaps = [];
-  if (diffs.some((diff) => diff.cut)) gaps.push(`the diff is longer than ${MAX_DIFF_BYTES / 1024} KB and was cut off`);
-  if (changed.length > MAX_LISTED_FILES) gaps.push(`${changed.length} changed files, and the reviewer's file list stops at ${MAX_LISTED_FILES}`);
-  if (config.unquoted.length) gaps.push(`agy configuration too large or unreadable to quote: ${config.unquoted.join(", ")}`);
-  // A changed path that is a folder on disk is a submodule or a repository of its own. Under a folder
-  // that a file replaced, lstat fails with ENOTDIR, which throwIfNoEntry does not cover.
-  const isFolder = (file) => {
-    try {
-      return fs.lstatSync(path.join(root, file)).isDirectory();
-    } catch {
-      return false;
-    }
-  };
-  const nested = changed.filter(isFolder);
-  if (nested.length) gaps.push(`changes inside submodules or nested repositories (review them from inside): ${nested.join(", ")}`);
-  return gaps;
+  const isChanged = new Set(target.changed);
+  const listedChanged = copied.filter((file) => isChanged.has(file)).length;
+  const gaps = [
+    ...(target.cut ? [`the diff is longer than ${MAX_DIFF_BYTES / 1024} KB and was cut off`] : []),
+    ...(listedChanged > MAX_LISTED_FILES ? [`${listedChanged} changed files, and the reviewer's file list stops at ${MAX_LISTED_FILES}`] : []),
+    ...(unread.length ? [`changed files the reviewer could not read, seen in the diff at most: ${listSome(unread)}`] : [])
+  ];
+  const content = [
+    ...target.sections,
+    ...(quoted.length ? [section("Changed agy configuration (kept out of the workspace, where agy would load it; current text)", quoted.join("\n\n"))] : []),
+    section("Files In The Workspace", fileList(copied))
+  ].join("\n");
+  return { content, gaps };
 }
 
 // The tracked files as they are on disk (and the untracked ones, when uncommitted work is under
@@ -228,6 +237,8 @@ function repositoryFiles(root, changed, { untracked }) {
   return [...all.filter((file) => first.has(file)), ...all.filter((file) => !first.has(file))].map((file) => ({ from: path.join(root, file), to: file }));
 }
 
+const deletedPaths = (root, args) => gitPaths(root, ["diff", "--name-only", "--diff-filter=D", ...args, "--"]);
+
 const DIFF_EVIDENCE = "The diff below is the change under review and your primary evidence. Read the code around each hunk in the workspace before judging it.";
 const FILE_EVIDENCE =
   "There is no diff. Review the files listed below as they stand, at the workspace paths given; they may be code, a plan, a spec or another document. " +
@@ -236,24 +247,21 @@ const FILE_EVIDENCE =
 function workingTreeTarget(root) {
   const untracked = gitPaths(root, ["ls-files", "--others", "--exclude-standard"]);
   const changed = [...new Set([...gitPaths(root, ["diff", "--name-only", "--cached", "--"]), ...gitPaths(root, ["diff", "--name-only", "--"]), ...untracked])];
-  const files = repositoryFiles(root, changed, { untracked: true });
   // Apart, because a staged change that the working tree undoes again still goes into the next commit.
   const staged = readDiff(root, ["--cached"]);
   const unstaged = readDiff(root, []);
-  const config = quoteAgentConfig(changed, files);
   return {
     label: "uncommitted changes",
     evidence: DIFF_EVIDENCE,
-    files,
+    files: repositoryFiles(root, changed, { untracked: true }),
     changed,
-    gaps: coverageGaps(root, changed, [staged, unstaged], config),
-    content: [
+    deleted: [...deletedPaths(root, ["--cached"]), ...deletedPaths(root, [])],
+    cut: staged.cut || unstaged.cut,
+    sections: [
       section("Git Status", capText(git(root, ["status", "--short", "--untracked-files=all"]), 50 * 1024, "status")),
       section("Staged Diff (the index against the last commit)", staged.text),
-      section("Unstaged Diff (the working tree against the index; untracked files are not in it: read them in the workspace)", unstaged.text),
-      ...config.sections,
-      section("Files In The Workspace (as in the working tree)", fileList(files.map((file) => file.to)))
-    ].join("\n")
+      section("Unstaged Diff (the working tree against the index; untracked files are not in it: read them in the workspace)", unstaged.text)
+    ]
   };
 }
 
@@ -286,22 +294,19 @@ export function diffTarget(options, cwd = process.cwd()) {
   const label = branch ? `branch changes since ${ref}` : `last commit ${git(root, ["log", "-1", "--format=%h %s"]).trim()}`;
   const changed = gitPaths(root, ["diff", "--name-only", base, "HEAD", "--"]);
   if (changed.length === 0) throw new Error(`there are no changes in ${label}. Use --scope last-commit, or --base <ref> for an older starting point.`);
-  const files = repositoryFiles(root, changed, { untracked: false });
   const diff = readDiff(root, [base, "HEAD"]);
-  const config = quoteAgentConfig(changed, files);
   return {
     label,
     evidence: DIFF_EVIDENCE,
-    files,
+    files: repositoryFiles(root, changed, { untracked: false }),
     changed,
-    gaps: coverageGaps(root, changed, [diff], config),
-    content: [
+    deleted: deletedPaths(root, [base, "HEAD"]),
+    cut: diff.cut,
+    sections: [
       section("Commits", git(root, ["log", "--oneline", ...(branch ? [`${base}..HEAD`] : ["-1"]), "--"])),
       section("Diff Stat", git(root, ["diff", "--stat", ...PLAIN_DIFF, base, "HEAD", "--"])),
-      section("Diff", diff.text),
-      ...config.sections,
-      section("Files In The Workspace", fileList(files.map((file) => file.to)))
-    ].join("\n")
+      section("Diff", diff.text)
+    ]
   };
 }
 
@@ -341,9 +346,10 @@ export function fileTarget(paths, cwd = process.cwd()) {
     evidence: FILE_EVIDENCE,
     files,
     changed: files.map((file) => file.to),
-    gaps: [],
-    pathMap,
-    content: section("Files Under Review (all of the workspace)", fileList(files.map((file) => file.to)))
+    deleted: [],
+    cut: false,
+    sections: [],
+    pathMap
   };
 }
 
@@ -355,13 +361,13 @@ export function fillTemplate(template, values) {
   return template.replace(/\{\{(\w+)\}\}/g, (match, key) => (Object.hasOwn(values, key) ? values[key] : match));
 }
 
-function buildPrompt(mode, target, focus) {
+function buildPrompt(mode, target, content, focus) {
   const read = (name) => fs.readFileSync(path.join(ROOT, "prompts", name), "utf8");
   return fillTemplate(`${read("agent.md")}\n${read(`${mode}.md`)}`, {
     TARGET: target.label,
     FOCUS: focus || "(none)",
     EVIDENCE: target.evidence,
-    INPUT: target.content
+    INPUT: content
   });
 }
 
@@ -422,6 +428,18 @@ function hint(text, apiKey) {
   return "";
 }
 
+// Why a run left no review, and what to do about it.
+function whyNoReview(run, timeoutMin, apiKey) {
+  if (run.timedOut) return `Gemini did not finish within ${timeoutMin} minutes. Give it more time with --timeout-min, or less to review with --scope, --base or --file.`;
+  if (!run.ok) return run.message + hint(run.message, apiKey);
+  // A denied rule only returns an error to the model, but an action agy has to ask about, such as a
+  // read outside the workspace, ends a headless run.
+  const blocked = run.denied.length ? `Gemini tried a blocked action (${run.denied.join(", ")}), which ends a headless agy run. Running the review again usually works.` : "";
+  const reply = run.result.response?.trim();
+  if (reply) return `Gemini's reply is not a review in the expected form:\n\n\`\`\`text\n${reply}\n\`\`\`${blocked && `\n\n${blocked}`}`;
+  return blocked || "agy finished the run without a reply. Running the review again usually works.";
+}
+
 async function main() {
   let title = TITLES.review;
   try {
@@ -430,44 +448,31 @@ async function main() {
     title = TITLES[options.mode];
     const config = resolveModel(options);
     const target = options.files.length ? fileTarget(options.files) : diffTarget(options);
-    const prompt = buildPrompt(options.mode, target, options.focus);
-    if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) throw new Error("the review input is too large for one prompt. Narrow it with --scope or --base, or name fewer files.");
-    const schema = JSON.parse(fs.readFileSync(path.join(ROOT, "schemas", "review.schema.json"), "utf8"));
+    const sandbox = makeSandbox(config);
+    try {
+      const { content, gaps } = stageReview(target, sandbox.workspace);
+      const prompt = buildPrompt(options.mode, target, content, options.focus);
+      if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) throw new Error("the review input is too large for one prompt. Narrow it with --scope or --base, or name fewer files.");
+      const schema = JSON.parse(fs.readFileSync(path.join(ROOT, "schemas", "review.schema.json"), "utf8"));
 
-    const started = Date.now();
-    const run = await runAgent({ ...config, timeoutMin: options.timeoutMin, prompt, schema, files: target.files });
-    const footer = usageLine(config, run.result?.usage, ((Date.now() - started) / 60000).toFixed(1));
-    const fail = (message) => {
-      throw new Error(`${message}\n\n${footer}`);
-    };
-    if (run.error) fail(`agy could not be started: ${run.error.message}`);
-    if (run.timedOut || run.result?.finished_reason === "print_timeout") {
-      fail(`Gemini did not finish within ${options.timeoutMin} minutes. Give it more time with --timeout-min, or less to review with --scope, --base or --file.`);
+      const started = Date.now();
+      const run = await runAgent(sandbox, { effort: config.effort, timeoutMin: options.timeoutMin, prompt, schema });
+      const footer = usageLine(config, run.usage, ((Date.now() - started) / 60000).toFixed(1));
+      const review = run.ok ? parseReview(run.result) : null;
+      if (!review) throw new Error(`${whyNoReview(run, options.timeoutMin, config.apiKey)}\n\n${footer}`);
+      // The workspace is gone once the report is read: its paths become relative again, and copies of
+      // named files outside the repository get the path they were given.
+      const realPath = (file) => {
+        const relative = String(file).startsWith(`${sandbox.workspace}/`) ? String(file).slice(sandbox.workspace.length + 1) : String(file).replace(/^\.\//, "");
+        return target.pathMap?.[relative] ?? relative;
+      };
+      review.findings = review.findings.map((finding) => ({ ...finding, file: realPath(finding.file) }));
+      // The verdict covers only what the reviewer could see.
+      const coverage = gaps.length ? `\n\nNot fully reviewed: ${gaps.join("; ")}.` : "";
+      process.stdout.write(`${render(title, target.label, review)}${coverage}\n\n${footer}\n`);
+    } finally {
+      sandbox.remove();
     }
-    // Only a run that agy reports as finished counts, even if a failed one left a review-shaped reply.
-    const finished = run.code === 0 && run.result?.status === "SUCCESS";
-    const review = finished ? parseReview(run.result) : null;
-    if (!review) {
-      const reply = finished && run.result.response?.trim();
-      if (reply) fail(`Gemini's reply is not a review in the expected form:\n\n\`\`\`text\n${reply}\n\`\`\``);
-      const denied = (run.result?.denied_actions ?? []).map((action) => `${action.action} (${action.display_name})`);
-      if (finished && denied.length) fail(`Gemini tried a blocked action (${denied.join(", ")}), which ends a headless agy run. Running the review again usually works.`);
-      const output = `${run.result?.error ? JSON.stringify(run.result.error) : ""}\n${run.stderr || run.stdout}`.trim();
-      const status = run.result ? `, status ${run.result.status}${run.result.finished_reason ? ` (${run.result.finished_reason})` : ""}` : "";
-      fail(`agy stopped without a review (exit code ${run.code}${status}).\n\n\`\`\`text\n${output.split("\n").slice(-15).join("\n").slice(-3000)}\n\`\`\`${hint(output, config.apiKey)}`);
-    }
-    // The workspace is gone by now: its paths become relative again, and copies of named files outside
-    // the repository get the path they were given.
-    const realPath = (file) => {
-      const relative = String(file).startsWith(`${run.workspace}/`) ? String(file).slice(run.workspace.length + 1) : String(file).replace(/^\.\//, "");
-      return target.pathMap?.[relative] ?? relative;
-    };
-    review.findings = review.findings.map((finding) => ({ ...finding, file: realPath(finding.file) }));
-    // The verdict covers only what the reviewer could see.
-    const unseen = [...run.left.size, ...run.left.links].filter((file) => target.changed.includes(file)).map(realPath);
-    const gaps = [...target.gaps, ...(unseen.length ? [`changed files the reviewer's copy left out (over 2 MB, or symlinks), seen in the diff at most: ${unseen.join(", ")}`] : [])];
-    const coverage = gaps.length ? `\n\nNot fully reviewed: ${gaps.join("; ")}.` : "";
-    process.stdout.write(`${render(title, target.label, review)}${coverage}\n\n${footer}\n`);
   } catch (error) {
     // No process.exit(): Node finishes writing the report into the pipe before it exits.
     process.stdout.write(`# ${title}\n\n${title} failed: ${error.message}\n`);

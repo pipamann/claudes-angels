@@ -115,8 +115,9 @@ traffic for that.
 
 `node --test` checks the parts that keep the reviewer boxed in and decide what it sees: what goes into the copy,
 symlinks, Antigravity configuration in any spelling, git edge cases (staged changes, shallow clones, unrelated
-branches, a folder replaced by a file), and, with a stand-in for agy, what agy gets: its own HOME, only absolute PATH entries, the prompt on
-stdin, and the standard mode.
+branches, a folder replaced by a file), what the report names as not fully reviewed, how a run's outcome is read,
+and, with a stand-in for agy, what agy gets: its own HOME, only absolute PATH entries, the prompt on stdin, and the
+standard mode.
 
 ## License
 

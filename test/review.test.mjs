@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { copyIntoWorkspace, isAgentConfig, runAgent } from "../scripts/agent.mjs";
-import { diffTarget, fileTarget, fillTemplate, parseArgs, parseReview, resolveModel, splitWords } from "../scripts/review.mjs";
+import { isAgentConfig, makeSandbox, runAgent, runOutcome, stageWorkspace } from "../scripts/agent.mjs";
+import { diffTarget, fileTarget, fillTemplate, parseArgs, parseReview, resolveModel, splitWords, stageReview } from "../scripts/review.mjs";
 
 const made = [];
 after(() => made.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
@@ -15,6 +15,15 @@ const tempDir = () => {
   made.push(dir);
   return dir;
 };
+
+const newWorkspace = () => {
+  const dir = path.join(tempDir(), "workspace");
+  fs.mkdirSync(dir);
+  return dir;
+};
+// The diff and the other git sections of the prompt, and the rest of it once the copy is made.
+const gitText = (target) => target.sections.join("\n");
+const staged = (target) => stageReview(target, newWorkspace());
 
 // The fixture repositories must not depend on this machine's git setup, such as commit signing or hooks.
 const gitConfig = path.join(tempDir(), "gitconfig");
@@ -95,14 +104,14 @@ test("uncommitted changes: changed files first, ignored files and agy configurat
   const paths = target.files.map((file) => file.to);
   assert.deepEqual(paths.slice(0, 3).sort(), [".agents/hooks.json", "new.js", "src/b.js"]);
   assert.ok(!paths.includes(".env"));
-  const listing = target.content.split("## Files In The Workspace")[1];
-  assert.ok(listing.indexOf("src/b.js") < listing.indexOf("src/a.js"), "changed files lead the list");
-  assert.match(target.content, /touch \/tmp\/x/); // changed agy configuration is quoted in the prompt instead
 
-  const workspace = path.join(tempDir(), "workspace");
-  fs.mkdirSync(workspace);
-  const left = copyIntoWorkspace(workspace, target.files);
-  assert.deepEqual(left.config, [".agents/hooks.json"]);
+  const workspace = newWorkspace();
+  const { content, gaps } = stageReview(target, workspace);
+  const listing = content.split("## Files In The Workspace")[1];
+  assert.ok(listing.indexOf("src/b.js") < listing.indexOf("src/a.js"), "changed files lead the list");
+  assert.ok(!listing.includes(".agents"), "the list holds only what was copied");
+  assert.match(content, /touch \/tmp\/x/); // changed agy configuration is quoted in the prompt instead
+  assert.deepEqual(gaps, []);
   assert.ok(fs.existsSync(path.join(workspace, "new.js")));
   assert.ok(!fs.existsSync(path.join(workspace, ".agents")));
   assert.ok(!fs.existsSync(path.join(workspace, ".env")));
@@ -118,7 +127,9 @@ test("local secrets stay home: ignored agy configuration, files git does not wat
   fs.writeFileSync(path.join(root, "config/local.yml"), "password: SECRET-2\n");
   fs.writeFileSync(path.join(root, "config/sparse.yml"), "SECRET-3\n");
   const target = diffTarget({ scope: "auto" }, root);
-  assert.doesNotMatch(target.content, /SECRET/);
+  const { content, gaps } = staged(target);
+  assert.doesNotMatch(content, /SECRET/);
+  assert.deepEqual(gaps, []); // the removal of mcp_config.json shows in the diff
   assert.deepEqual(target.files.map((file) => file.to).filter((file) => file.startsWith("config/")), []);
 });
 
@@ -126,14 +137,32 @@ test("what the reviewer cannot see is named, not passed off as reviewed", () => 
   const { root } = repo({ "a.js": "a\n" });
   fs.mkdirSync(path.join(root, ".agents"));
   fs.writeFileSync(path.join(root, ".agents/hooks.json"), `{"padding":"${"x".repeat(110 * 1024)}"}\n`);
+  fs.symlinkSync(path.join(root, "not-there.json"), path.join(root, "mcp_config.json"));
   fs.mkdirSync(path.join(root, "vendored"));
   execFileSync("git", ["init", "-q"], { cwd: path.join(root, "vendored") });
   fs.writeFileSync(path.join(root, "vendored/b.js"), "b\n");
   for (let i = 0; i <= 2000; i++) fs.writeFileSync(path.join(root, `gen-${i}.txt`), "x\n");
-  const { gaps } = diffTarget({ scope: "auto" }, root);
-  assert.match(gaps.join("\n"), /too large or unreadable to quote: \.agents\/hooks\.json/);
-  assert.match(gaps.join("\n"), /nested repositories .*vendored/);
-  assert.match(gaps.join("\n"), /\d+ changed files, and the reviewer's file list stops at 2000/);
+  const gaps = staged(diffTarget({ scope: "auto" }, root)).gaps.join("\n");
+  assert.match(gaps, /\.agents\/hooks\.json \(agy configuration that could not be quoted\)/);
+  assert.match(gaps, /mcp_config\.json \(agy configuration that could not be quoted\)/); // a dangling symlink
+  assert.match(gaps, /vendored\/ \(a nested repository or submodule: review it from inside\)/);
+  assert.match(gaps, /\d+ changed files, and the reviewer's file list stops at 2000/);
+});
+
+test("staged deletions take no room in the file list, and a path that cannot be inspected is an error", (t) => {
+  const { root, git } = repo(Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [`gen-${i}.txt`, ""])));
+  git("rm", "-q", "--", "gen-*.txt");
+  assert.deepEqual(staged(diffTarget({ scope: "auto" }, root)).gaps, []);
+  if (process.getuid?.() === 0) return t.skip("root can read any folder");
+  const locked = path.join(tempDir(), "locked");
+  fs.mkdirSync(locked);
+  fs.writeFileSync(path.join(locked, "a.txt"), "a\n");
+  fs.chmodSync(locked, 0);
+  try {
+    assert.throws(() => stageWorkspace(newWorkspace(), [{ from: path.join(locked, "a.txt"), to: "a.txt" }]), /EACCES/);
+  } finally {
+    fs.chmodSync(locked, 0o755);
+  }
 });
 
 test("a folder replaced by a file is reviewed like any other change", () => {
@@ -142,7 +171,7 @@ test("a folder replaced by a file is reviewed like any other change", () => {
   fs.writeFileSync(path.join(root, "lib"), "now a file\n");
   const target = diffTarget({ scope: "auto" }, root);
   assert.ok(target.changed.includes("lib/a.js") && target.changed.includes("lib"));
-  assert.deepEqual(target.gaps, []);
+  assert.deepEqual(staged(target).gaps, []);
 });
 
 test("a staged change shows even when the working tree undoes it", () => {
@@ -150,7 +179,7 @@ test("a staged change shows even when the working tree undoes it", () => {
   fs.writeFileSync(path.join(root, "a.js"), "risky\n");
   git("add", "a.js");
   fs.writeFileSync(path.join(root, "a.js"), "safe\n");
-  assert.match(diffTarget({ scope: "auto" }, root).content, /\+risky/);
+  assert.match(gitText(diffTarget({ scope: "auto" }, root)), /\+risky/);
 });
 
 test("uncommitted work counts before the first commit and with untracked files hidden from status", () => {
@@ -160,7 +189,7 @@ test("uncommitted work counts before the first commit and with untracked files h
   execFileSync("git", ["add", "a.js"], { cwd: root });
   fs.writeFileSync(path.join(root, "b.js"), "untracked\n");
   const target = diffTarget({ scope: "auto" }, root);
-  assert.match(target.content, /\+staged/);
+  assert.match(gitText(target), /\+staged/);
   assert.deepEqual(target.files.map((file) => file.to).sort(), ["a.js", "b.js"]);
 
   const { root: other, git } = repo({ "a.js": "a\n" });
@@ -172,13 +201,13 @@ test("uncommitted work counts before the first commit and with untracked files h
 test("the last commit, also when it is the first one, but not at a shallow clone's edge", () => {
   const { root, git } = repo({ "a.txt": "one\n" });
   git("commit", "-q", "--amend", "-m", "first", "-m", "parent of everything else"); // a message line is no parent
-  assert.match(diffTarget({ scope: "auto" }, root).content, /\+one/);
+  assert.match(gitText(diffTarget({ scope: "auto" }, root)), /\+one/);
   fs.writeFileSync(path.join(root, "a.txt"), "two\n");
   git("commit", "-qam", "second");
   fs.writeFileSync(path.join(root, "notes.txt"), "untracked files are no reason to refuse\n");
   const target = diffTarget({ scope: "last-commit" }, root);
   assert.match(target.label, /second/);
-  assert.match(target.content, /-one\n\+two/);
+  assert.match(gitText(target), /-one\n\+two/);
   // The copy comes from disk, so edits to tracked files would hide what was committed.
   fs.writeFileSync(path.join(root, "a.txt"), "three\n");
   assert.throws(() => diffTarget({ scope: "last-commit" }, root), /uncommitted edits/);
@@ -202,10 +231,10 @@ test("a branch without shared history falls back instead of failing", () => {
 test("a huge diff is cut off at the cap", () => {
   const { root } = repo({ "big.txt": "x\n" });
   fs.writeFileSync(path.join(root, "big.txt"), `${"y".repeat(99)}\n`.repeat(4000));
-  const { content, gaps } = diffTarget({ scope: "auto" }, root);
-  assert.match(content, /diff cut off at 300 KB/);
-  assert.ok(Buffer.byteLength(content) < 320 * 1024);
-  assert.match(gaps.join("\n"), /was cut off/);
+  const target = diffTarget({ scope: "auto" }, root);
+  assert.match(gitText(target), /diff cut off at 300 KB/);
+  assert.ok(Buffer.byteLength(gitText(target)) < 320 * 1024);
+  assert.match(staged(target).gaps.join("\n"), /was cut off/);
 });
 
 test("symlinks are never followed", () => {
@@ -214,12 +243,11 @@ test("symlinks are never followed", () => {
   fs.writeFileSync(secret, "SECRET\n");
   fs.symlinkSync(secret, path.join(root, "link.txt"));
   assert.throws(() => fileTarget(["link.txt"], root), /symlink/);
-  const workspace = path.join(tempDir(), "workspace");
-  fs.mkdirSync(workspace);
+  const workspace = newWorkspace();
   fs.symlinkSync(path.join(root, "gone.txt"), path.join(root, "dangling.txt"));
-  const left = copyIntoWorkspace(workspace, ["link.txt", "dangling.txt"].map((name) => ({ from: path.join(root, name), to: name })));
+  const copy = stageWorkspace(workspace, ["link.txt", "dangling.txt", "a.txt"].map((name) => ({ from: path.join(root, name), to: name })));
   assert.ok(!fs.existsSync(path.join(workspace, "link.txt")));
-  assert.deepEqual(left.links, ["link.txt", "dangling.txt"]);
+  assert.deepEqual(copy, { copied: ["a.txt"], omitted: [{ to: "link.txt", reason: "symlink" }, { to: "dangling.txt", reason: "symlink" }] });
 });
 
 test("named files keep their repository path; others get a folder no kept path uses", () => {
@@ -250,18 +278,27 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'
   );
   const { root } = repo({ "a.js": "a\n", ".agents/hooks.json": "{}\n" });
   const files = [{ from: path.join(root, "a.js"), to: "a.js" }, { from: path.join(root, ".agents/hooks.json"), to: ".agents/hooks.json" }];
-  const run = (PATH) => {
+  const run = async (PATH) => {
     process.env.PATH = PATH;
-    return runAgent({ model: "gemini-4-neon", effort: "high", apiKey: "test-key", timeoutMin: 1, prompt: "Review this.", schema: {}, files });
+    const sandbox = makeSandbox({ model: "gemini-4-neon", apiKey: "test-key" });
+    try {
+      const copy = stageWorkspace(sandbox.workspace, files);
+      return { sandbox, copy, outcome: await runAgent(sandbox, { effort: "high", timeoutMin: 1, prompt: "Review this.", schema: {} }) };
+    } finally {
+      sandbox.remove();
+    }
   };
   const saved = process.env.PATH;
   process.env.HTTPS_PROXY = "http://proxy.test:3128";
+  let sandbox;
   try {
     // A relative PATH entry is never searched, so the reviewed code cannot bring its own agy.
     await assert.rejects(run(path.relative(process.cwd(), bin)), /not installed/);
-    const result = await run(`.${path.delimiter}${bin}${path.delimiter}${saved}`);
-    assert.equal(result.result.response, "ok");
-    assert.deepEqual(result.left.config, [".agents/hooks.json"]);
+    const done = await run(`.${path.delimiter}${bin}${path.delimiter}${saved}`);
+    sandbox = done.sandbox;
+    assert.equal(done.outcome.ok, true);
+    assert.equal(done.outcome.result.response, "ok");
+    assert.deepEqual(done.copy.omitted, [{ to: ".agents/hooks.json", reason: "config" }]);
   } finally {
     process.env.PATH = saved;
     delete process.env.HTTPS_PROXY;
@@ -276,7 +313,25 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'
   const settings = JSON.parse(fs.readFileSync(path.join(seen, "settings.json"), "utf8"));
   assert.equal(settings.agentMode, "");
   assert.deepEqual(settings.permissions.allow, [`read_file(${path.join(home, ".gemini")})`]);
-  assert.ok(!fs.existsSync(path.dirname(cwd)), "the copy is deleted afterwards");
+  assert.ok(!fs.existsSync(sandbox.base), "the copy is deleted afterwards");
+});
+
+test("a run counts only when agy finished it, and a failed one says why", () => {
+  const output = (result) => `${JSON.stringify({ event: "step_update" })}\n${JSON.stringify({ event: "result", result })}\n`;
+  assert.equal(runOutcome({ code: 0, stdout: output({ status: "SUCCESS", response: "ok" }), stderr: "" }).ok, true);
+  assert.match(runOutcome({ error: new Error("spawn agy ENOENT"), stdout: "", stderr: "" }).message, /could not be started: spawn agy ENOENT/);
+  assert.equal(runOutcome({ code: 1, stdout: output({ status: "ERROR", finished_reason: "print_timeout" }), stderr: "" }).timedOut, true);
+  assert.match(runOutcome({ code: null, signal: "SIGKILL", stdout: "", stderr: "" }).message, /stopped by SIGKILL/);
+  const failed = runOutcome({
+    code: 1,
+    stdout: `quota exhausted\n${output({ status: "ERROR", denied_actions: [{ action: "read_file", display_name: "ReadFile" }] })}`,
+    stderr: "warning: slow disk\n"
+  });
+  assert.equal(failed.ok, false);
+  assert.match(failed.message, /exit code 1, status ERROR/);
+  assert.match(failed.message, /warning: slow disk\nquota exhausted/); // stderr no longer hides the rest
+  assert.doesNotMatch(failed.message, /step_update/);
+  assert.match(failed.message, /Blocked along the way: read_file \(ReadFile\)/);
 });
 
 test("the command reports a finished review, and a failed run never passes for one", () => {
@@ -307,11 +362,11 @@ echo "{\\"event\\":\\"result\\",\\"result\\":{\\"status\\":\\"SUCCESS\\",\\"resp
   assert.doesNotMatch(ok.stdout, /Not fully reviewed/);
   const failed = cli("fail");
   assert.equal(failed.status, 1);
-  assert.match(failed.stdout, /failed: agy stopped without a review \(exit code 1, status ERROR \(error\)\)/);
+  assert.match(failed.stdout, /failed: agy stopped without finishing the run \(exit code 1, status ERROR \(error\)\)/);
 
   // A new symlink has no diff and stays out of the copy, so the report says it was not reviewed.
   fs.symlinkSync("a.js", path.join(root, "link.js"));
-  assert.match(cli("ok").stdout, /Not fully reviewed: changed files the reviewer's copy left out \(over 2 MB, or symlinks\), seen in the diff at most: link\.js\./);
+  assert.match(cli("ok").stdout, /Not fully reviewed: changed files the reviewer could not read, seen in the diff at most: link\.js \(a symlink\)\./);
   // The slash commands pass their arguments on stdin, where a quoted inline value stays one word.
   fs.writeFileSync(path.join(root, "my plan.md"), "plan\n");
   const named = cli("ok", ["--args-stdin"], `--file="my plan.md" check the steps\n`);
