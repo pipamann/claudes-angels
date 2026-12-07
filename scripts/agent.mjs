@@ -280,7 +280,8 @@ function readOutput(stdout) {
 }
 
 // What became of a run: { ok: true, result } when agy finished it, else { ok: false, message } with
-// timedOut when it ran out of time, or with said, all agy said about a failure (message quotes its end).
+// timedOut when it ran out of time, or with reported, the error agy's result event names, and said, all
+// agy said about the failure (message quotes its end).
 // Both carry the token usage and the actions agy refused.
 export function runOutcome({ code, signal = null, stdout, stderr, timedOut = false, error = null }) {
   const { result, other } = readOutput(stdout);
@@ -296,7 +297,7 @@ export function runOutcome({ code, signal = null, stdout, stderr, timedOut = fal
   const said = [stderr.trim(), ...other, reported].filter(Boolean).join("\n");
   const quote = said ? `\n\n\`\`\`text\n${said.split("\n").slice(-15).join("\n").slice(-3000)}\n\`\`\`` : "";
   const blocked = outcome.denied.length ? `\n\nBlocked along the way: ${outcome.denied.join(", ")}.` : "";
-  return { ...outcome, ok: false, said, message: `agy stopped without finishing the run (${how}${status}).${quote}${blocked}` };
+  return { ...outcome, ok: false, reported, said, message: `agy stopped without finishing the run (${how}${status}).${quote}${blocked}` };
 }
 
 // Runs agy once in a staged sandbox (see makeSandbox and stageWorkspace) and returns runOutcome.

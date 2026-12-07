@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isAgentConfig, makeSandbox, runAgent, runOutcome, stageWorkspace } from "../scripts/agent.mjs";
-import { diffTarget, fileTarget, fillTemplate, parseArgs, parseReview, resolveModel, splitWords, stageReview } from "../scripts/review.mjs";
+import { diffTarget, fileTarget, fillTemplate, parseArgs, parseReview, resolveModel, splitWords, stageReview, whyNoReview } from "../scripts/review.mjs";
 
 const made = [];
 after(() => made.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
@@ -119,7 +119,7 @@ test("uncommitted changes: changed files first, ignored files and agy configurat
 });
 
 test("local secrets stay home: ignored agy configuration, files git does not watch", () => {
-  const { root, git } = repo({ "mcp_config.json": "{}\n", "a.js": "a\n", "config/local.yml": "password: changeme\n", "config/sparse.yml": "x\n" });
+  const { root, git } = repo({ "mcp_config.json": "{}\n", "a.js": "a\n", "config/local.yml": "password: changeme\n", "config/sparse.yml": "x\n", "zz.js": "z\n" });
   git("rm", "-q", "--cached", "mcp_config.json");
   fs.writeFileSync(path.join(root, ".gitignore"), "mcp_config.json\n");
   fs.writeFileSync(path.join(root, "mcp_config.json"), '{"token":"SECRET-1"}\n');
@@ -134,14 +134,16 @@ test("local secrets stay home: ignored agy configuration, files git does not wat
   assert.match(content, /## Left Out Of The Workspace[^#]*config\/local\.yml \(marked assume-unchanged or skip-worktree/); // named, not read
   assert.deepEqual(target.files.map((file) => file.to).filter((file) => file.startsWith("config/")), []);
 
-  // A staged change to a file git no longer watches is named in the report; its disk copy stays home.
-  fs.writeFileSync(path.join(root, "a.js"), "a2\n");
-  git("add", "a.js");
-  git("update-index", "--skip-worktree", "a.js");
-  fs.writeFileSync(path.join(root, "a.js"), "SECRET-4\n");
+  // A staged change to a file git no longer watches is named in the report and leads the reviewer's
+  // Left Out list; its disk copy stays home.
+  fs.writeFileSync(path.join(root, "zz.js"), "z2\n");
+  git("add", "zz.js");
+  git("update-index", "--skip-worktree", "zz.js");
+  fs.writeFileSync(path.join(root, "zz.js"), "SECRET-4\n");
   const again = staged(diffTarget({ scope: "auto" }, root));
   assert.doesNotMatch(again.content, /SECRET/);
-  assert.match(again.gaps.join("\n"), /a\.js \(marked assume-unchanged or skip-worktree in this checkout\)/);
+  assert.match(again.gaps.join("\n"), /zz\.js \(marked assume-unchanged or skip-worktree in this checkout\)/);
+  assert.match(again.content, /## Left Out Of The Workspace[^\n]*\n\nzz\.js /);
 });
 
 test("what the reviewer cannot see is named, not passed off as reviewed", () => {
@@ -359,6 +361,11 @@ test("a run counts only when agy finished it, and a failed one says why", () => 
   const noisy = runOutcome({ code: 1, stdout: output({ status: "ERROR", error: "unknown model x" }), stderr: Array.from({ length: 20 }, (_, i) => `log ${i}`).join("\n") });
   assert.match(noisy.message, /log 19\nunknown model x\n```/);
   assert.match(noisy.said, /^log 0\n/);
+  // The advice follows the error agy reported, not a word somewhere in its log.
+  const advice = whyNoReview(runOutcome({ code: 1, stdout: output({ status: "ERROR", error: "unknown model x" }), stderr: "authentication ok\n" }), 10, null);
+  assert.match(advice, /`agy models` lists the models/);
+  assert.doesNotMatch(advice, /not signed in/);
+  assert.match(whyNoReview(runOutcome({ code: 1, stdout: "", stderr: "quota exceeded\n" }), 10, null), /quota looks used up/);
 });
 
 test("the command reports a finished review, and a failed run never passes for one", () => {
