@@ -131,6 +131,7 @@ test("local secrets stay home: ignored agy configuration, files git does not wat
   const { content, gaps } = staged(target);
   assert.doesNotMatch(content, /SECRET/);
   assert.deepEqual(gaps, []); // the removal of mcp_config.json shows in the diff
+  assert.match(content, /## Left Out Of The Workspace[^#]*config\/local\.yml \(marked assume-unchanged or skip-worktree/); // named, not read
   assert.deepEqual(target.files.map((file) => file.to).filter((file) => file.startsWith("config/")), []);
 
   // A staged change to a file git no longer watches is named in the report; its disk copy stays home.
@@ -354,6 +355,10 @@ test("a run counts only when agy finished it, and a failed one says why", () => 
   assert.match(failed.message, /warning: slow disk\nquota exhausted/); // stderr no longer hides the rest
   assert.doesNotMatch(failed.message, /step_update/);
   assert.match(failed.message, /Blocked along the way: read_file \(ReadFile\)/);
+  // agy's own error comes last, so a long stderr cannot push it out of the quote.
+  const noisy = runOutcome({ code: 1, stdout: output({ status: "ERROR", error: "unknown model x" }), stderr: Array.from({ length: 20 }, (_, i) => `log ${i}`).join("\n") });
+  assert.match(noisy.message, /log 19\nunknown model x\n```/);
+  assert.match(noisy.said, /^log 0\n/);
 });
 
 test("the command reports a finished review, and a failed run never passes for one", () => {

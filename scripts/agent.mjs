@@ -280,7 +280,8 @@ function readOutput(stdout) {
 }
 
 // What became of a run: { ok: true, result } when agy finished it, else { ok: false, message } with
-// timedOut when it ran out of time. Both carry the token usage and the actions agy refused.
+// timedOut when it ran out of time, or with said, all agy said about a failure (message quotes its end).
+// Both carry the token usage and the actions agy refused.
 export function runOutcome({ code, signal = null, stdout, stderr, timedOut = false, error = null }) {
   const { result, other } = readOutput(stdout);
   const outcome = { usage: result?.usage ?? null, denied: (result?.denied_actions ?? []).map((action) => `${action.action} (${action.display_name})`) };
@@ -289,11 +290,13 @@ export function runOutcome({ code, signal = null, stdout, stderr, timedOut = fal
   if (code === 0 && !signal && result?.status === "SUCCESS") return { ...outcome, ok: true, result };
   const how = signal ? `stopped by ${signal}` : `exit code ${code}`;
   const status = result ? `, status ${result.status}${result.finished_reason ? ` (${result.finished_reason})` : ""}` : "";
-  // What agy said about it: its error, its stderr and the output lines that are no progress events.
-  const said = [result?.error ? JSON.stringify(result.error) : "", stderr.trim(), ...other].filter(Boolean).join("\n");
+  // Its stderr, the output lines that are no progress events, and last, where the quote's cut keeps it,
+  // the error its result event reports (agy 1.5.25 puts an unknown model there and on stderr).
+  const reported = typeof result?.error === "string" ? result.error : result?.error ? JSON.stringify(result.error) : "";
+  const said = [stderr.trim(), ...other, reported].filter(Boolean).join("\n");
   const quote = said ? `\n\n\`\`\`text\n${said.split("\n").slice(-15).join("\n").slice(-3000)}\n\`\`\`` : "";
   const blocked = outcome.denied.length ? `\n\nBlocked along the way: ${outcome.denied.join(", ")}.` : "";
-  return { ...outcome, ok: false, message: `agy stopped without finishing the run (${how}${status}).${quote}${blocked}` };
+  return { ...outcome, ok: false, said, message: `agy stopped without finishing the run (${how}${status}).${quote}${blocked}` };
 }
 
 // Runs agy once in a staged sandbox (see makeSandbox and stageWorkspace) and returns runOutcome.

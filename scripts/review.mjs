@@ -221,7 +221,9 @@ export function stageReview(target, workspace) {
     ...(unread.length ? [`changed files the reviewer could not read, seen in the diff at most: ${listSome(unread)}`] : [])
   ];
   // The reviewer learns what exists but cannot be read, so a missing import is not mistaken for a bug.
-  const leftOut = omitted.map(({ to, reason }) => `${to} (${LEFT_OUT[reason]}${quoted.has(to) ? ", quoted above" : ""})`);
+  const leftOut = [...omitted, ...[...unwatched].map((to) => ({ to, reason: "unwatched" }))].map(
+    ({ to, reason }) => `${to} (${LEFT_OUT[reason]}${quoted.has(to) ? ", quoted above" : ""})`
+  );
   const content = [
     ...target.sections,
     ...(quoted.size ? [section("Changed agy configuration (kept out of the workspace, where agy would load it; current text)", [...quoted.values()].join("\n\n"))] : []),
@@ -441,7 +443,7 @@ function hint(text, apiKey) {
 // Why a run left no review, and what to do about it.
 function whyNoReview(run, timeoutMin, apiKey) {
   if (run.timedOut) return `Gemini did not finish within ${timeoutMin} minutes. Give it more time with --timeout-min, or less to review with --scope, --base or --file.`;
-  if (!run.ok) return run.message + hint(run.message, apiKey);
+  if (!run.ok) return run.message + hint(run.said || run.message, apiKey);
   // A denied rule only returns an error to the model, but an action agy has to ask about, such as a
   // read outside the workspace, ends a headless run.
   const blocked = run.denied.length ? `Gemini tried a blocked action (${run.denied.join(", ")}), which ends a headless agy run. Running the review again usually works.` : "";
