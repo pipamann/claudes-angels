@@ -49,13 +49,14 @@ export function isAgentConfig(relativePath) {
   return parts.some((part) => CONFIG_DIRS.includes(part)) || (parts.length === 1 && CONFIG_FILES.includes(parts[0]));
 }
 
-// The entry itself, or null where it is gone: deleted, or under a folder that a file replaced. Any
-// other failure (such as a folder without permission) is an error, not a deleted file.
+// The entry itself, or null where the path leads to none: deleted, under a folder that a file
+// replaced, or through a symlink loop. Any other failure (such as a folder without permission) is an
+// error, not a deleted file.
 function lstatOrNull(file) {
   try {
     return fs.lstatSync(file);
   } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return null;
     throw error;
   }
 }

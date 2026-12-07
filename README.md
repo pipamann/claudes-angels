@@ -99,6 +99,10 @@ The reviewer reads code you may not trust yet, such as a stranger's pull request
   current best practice and is told to keep details of your code out of its queries; the bug review is told not to
   search.
 
+These limits rest on agy's own settings and were tested with agy 1.5.25 (December 2026). agy changes quickly: in
+1.5.14 its auto mode began reading outside the workspace without asking, which is why the plugin sets the
+standard mode.
+
 What leaves your machine: the copy and the prompt go to Google. On a consumer plan, Antigravity's terms let Google
 use them to improve its products, and people may read them, unless you switch Telemetry off in the Antigravity
 app's settings (it belongs to your Google account; the CLI has no switch for it). Google does not use paid API

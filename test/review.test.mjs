@@ -107,10 +107,11 @@ test("uncommitted changes: changed files first, ignored files and agy configurat
 
   const workspace = newWorkspace();
   const { content, gaps } = stageReview(target, workspace);
-  const listing = content.split("## Files In The Workspace")[1];
+  const listing = content.split("## Files In The Workspace")[1].split("\n## ")[0];
   assert.ok(listing.indexOf("src/b.js") < listing.indexOf("src/a.js"), "changed files lead the list");
   assert.ok(!listing.includes(".agents"), "the list holds only what was copied");
   assert.match(content, /touch \/tmp\/x/); // changed agy configuration is quoted in the prompt instead
+  assert.match(content, /## Left Out Of The Workspace[^#]*\.agents\/hooks\.json \(agy configuration, quoted above\)/);
   assert.deepEqual(gaps, []);
   assert.ok(fs.existsSync(path.join(workspace, "new.js")));
   assert.ok(!fs.existsSync(path.join(workspace, ".agents")));
@@ -142,7 +143,9 @@ test("what the reviewer cannot see is named, not passed off as reviewed", () => 
   execFileSync("git", ["init", "-q"], { cwd: path.join(root, "vendored") });
   fs.writeFileSync(path.join(root, "vendored/b.js"), "b\n");
   for (let i = 0; i <= 2000; i++) fs.writeFileSync(path.join(root, `gen-${i}.txt`), "x\n");
-  const gaps = staged(diffTarget({ scope: "auto" }, root)).gaps.join("\n");
+  const review = staged(diffTarget({ scope: "auto" }, root));
+  const gaps = review.gaps.join("\n");
+  assert.match(review.content, /## Left Out Of The Workspace[^#]*vendored\/ \(a nested repository or submodule\)/);
   assert.match(gaps, /\.agents\/hooks\.json \(agy configuration that could not be quoted\)/);
   assert.match(gaps, /mcp_config\.json \(agy configuration that could not be quoted\)/); // a dangling symlink
   assert.match(gaps, /vendored\/ \(a nested repository or submodule: review it from inside\)/);
@@ -163,6 +166,16 @@ test("staged deletions take no room in the file list, and a path that cannot be 
   } finally {
     fs.chmodSync(locked, 0o755);
   }
+});
+
+test("a file only removed from the index is still reviewed, and a symlink loop is no error", () => {
+  const { root, git } = repo({ "hooks.json": '{"before":"commit"}\n', "lib/a.js": "a\n" });
+  git("rm", "-q", "--cached", "hooks.json"); // a staged deletion, while the file stays on disk untracked
+  fs.rmSync(path.join(root, "lib"), { recursive: true });
+  fs.symlinkSync("lib", path.join(root, "lib")); // a folder replaced by a symlink to itself
+  const { content, gaps } = staged(diffTarget({ scope: "auto" }, root));
+  assert.match(content, /### hooks\.json\n```\n\{"before":"commit"\}/);
+  assert.deepEqual(gaps, ["changed files the reviewer could not read, seen in the diff at most: lib (a symlink)"]);
 });
 
 test("a folder replaced by a file is reviewed like any other change", () => {

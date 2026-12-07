@@ -162,10 +162,8 @@ function readDiff(root, args) {
   return { text: capText(text, MAX_DIFF_BYTES, "diff"), cut: Buffer.byteLength(text) > MAX_DIFF_BYTES };
 }
 
-// In the order given, changed files first, so a long list never pushes them out.
-function fileList(paths) {
-  return paths.slice(0, MAX_LISTED_FILES).join("\n") + (paths.length > MAX_LISTED_FILES ? `\n[${paths.length - MAX_LISTED_FILES} more files not listed]` : "");
-}
+// One per line, in the order given (changed files first, so a long list never pushes them out).
+const lines = (items, max) => items.slice(0, max).join("\n") + (items.length > max ? `\n[${items.length - max} more not listed]` : "");
 const listSome = (items, max = 50) => items.slice(0, max).join(", ") + (items.length > max ? ` and ${items.length - max} more` : "");
 
 function readQuotable(file) {
@@ -180,16 +178,18 @@ function readQuotable(file) {
   }
 }
 
-// What a changed file that stayed out of the copy is, for the report.
+// Why a file is not in the workspace, for the reviewer and for the report.
 const LEFT_OUT = {
-  config: "agy configuration that could not be quoted",
+  config: "agy configuration",
   symlink: "a symlink",
-  folder: "a nested repository or submodule: review it from inside",
+  folder: "a nested repository or submodule",
   special: "not a regular file",
   size: `over ${MAX_FILE_BYTES / 1024 / 1024} MB`,
   budget: `past the ${MAX_TOTAL_BYTES / 1024 / 1024} MB copy budget`,
   unwatched: "git-ignored, or not watched by git in this checkout"
 };
+// What the report adds where the reader can do something about it.
+const ADVICE = { config: " that could not be quoted", folder: ": review it from inside" };
 
 // Copies the files under review into the workspace, then builds the review input from what actually
 // went in: the file list holds exactly the copied files, changed agy configuration (kept out, where agy
@@ -201,15 +201,17 @@ export function stageReview(target, workspace) {
   const reasons = new Map(omitted.map(({ to, reason }) => [to, reason]));
   const sources = new Map(target.files.map(({ from, to }) => [to, from]));
   const deleted = new Set(target.deleted);
-  const quoted = [];
+  const quoted = new Map();
   const unread = [];
   for (const file of target.changed) {
-    if (isCopied.has(file) || deleted.has(file)) continue;
-    // A changed file that was no candidate for the copy at all: git ignores it or does not watch it here.
-    const reason = reasons.get(file) ?? "unwatched";
+    if (isCopied.has(file)) continue;
+    // On disk but left out, even where git also reports a deletion (git rm --cached keeps the file);
+    // no candidate for the copy at all: git ignores it or does not watch it here; else deleted.
+    const reason = reasons.get(file) ?? (deleted.has(file) ? null : "unwatched");
+    if (!reason) continue; // the diff shows the deletion
     const text = reason === "config" ? readQuotable(sources.get(file)) : null;
-    if (text === null) unread.push(`${target.pathMap?.[file] ?? file} (${LEFT_OUT[reason]})`);
-    else quoted.push(`### ${file}\n\`\`\`\n${text.trimEnd()}\n\`\`\``);
+    if (text !== null) quoted.set(file, `### ${file}\n\`\`\`\n${text.trimEnd()}\n\`\`\``);
+    else unread.push(`${target.pathMap?.[file] ?? file} (${LEFT_OUT[reason]}${ADVICE[reason] ?? ""})`);
   }
   const isChanged = new Set(target.changed);
   const listedChanged = copied.filter((file) => isChanged.has(file)).length;
@@ -218,10 +220,13 @@ export function stageReview(target, workspace) {
     ...(listedChanged > MAX_LISTED_FILES ? [`${listedChanged} changed files, and the reviewer's file list stops at ${MAX_LISTED_FILES}`] : []),
     ...(unread.length ? [`changed files the reviewer could not read, seen in the diff at most: ${listSome(unread)}`] : [])
   ];
+  // The reviewer learns what exists but cannot be read, so a missing import is not mistaken for a bug.
+  const leftOut = omitted.map(({ to, reason }) => `${to} (${LEFT_OUT[reason]}${quoted.has(to) ? ", quoted above" : ""})`);
   const content = [
     ...target.sections,
-    ...(quoted.length ? [section("Changed agy configuration (kept out of the workspace, where agy would load it; current text)", quoted.join("\n\n"))] : []),
-    section("Files In The Workspace", fileList(copied))
+    ...(quoted.size ? [section("Changed agy configuration (kept out of the workspace, where agy would load it; current text)", [...quoted.values()].join("\n\n"))] : []),
+    section("Files In The Workspace", lines(copied, MAX_LISTED_FILES)),
+    ...(leftOut.length ? [section("Left Out Of The Workspace (they exist, but cannot be read here)", lines(leftOut, 200))] : [])
   ].join("\n");
   return { content, gaps };
 }
