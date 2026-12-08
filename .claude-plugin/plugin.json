@@ -6,8 +6,8 @@
     "name": "pipamann",
     "url": "https://github.com/pipamann"
   },
-  "homepage": "https://github.com/pipamann/cross-model-review",
-  "repository": "https://github.com/pipamann/cross-model-review",
+  "homepage": "https://github.com/pipamann/claudes-angels",
+  "repository": "https://github.com/pipamann/claudes-angels",
   "license": "Apache-2.0",
   "keywords": ["gemini", "antigravity", "code-review", "second-opinion", "codex", "multi-model"]
 }

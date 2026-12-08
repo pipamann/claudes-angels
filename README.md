@@ -1,4 +1,6 @@
-# cross-model-review
+# Claude's Angels
+
+![Codex and Gemini as robot detectives with magnifying glasses, a dashed outline with a question mark where a third Angel could stand, and Claude as an orange telephone saying "Good morning, Angels."](images/claudes-angels.jpg)
 
 **Claude Code writes the code. Codex and Gemini review it. Claude checks what they find.**
 
@@ -11,7 +13,7 @@ Claude when to use it.
 
 Paste this into Claude Code:
 
-> Set up https://github.com/pipamann/cross-model-review for me. Follow its SETUP.md.
+> Set up https://github.com/pipamann/claudes-angels for me. Follow its SETUP.md.
 
 Claude installs what is missing, asks you to sign in where that is needed, and shows you the rules before it adds
 them to your `CLAUDE.md`. To do it by hand, follow [SETUP.md](SETUP.md) yourself.

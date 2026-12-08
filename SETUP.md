@@ -1,6 +1,6 @@
 # Setup, for an AI agent
 
-You are setting up cross-model review for your user: Codex and Gemini review the code you write. Go through
+You are setting up Claude's Angels for your user: Codex and Gemini review the code you write. Go through
 these steps in order. Sign-ins and keys belong to the user: ask them to do those steps themselves, and never ask
 for a password or key in chat. Before you change one of their files, show them what you will add.
 
@@ -39,8 +39,8 @@ for a password or key in chat. Before you change one of their files, show them w
 ## 4. The Gemini plugin
 
 ```bash
-claude plugin marketplace add pipamann/cross-model-review
-claude plugin install gemini@cross-model-review
+claude plugin marketplace add pipamann/claudes-angels
+claude plugin install gemini@claudes-angels
 ```
 
 It adds `/gemini:review` and `/gemini:big-picture`. If the user already has another plugin named `gemini`,

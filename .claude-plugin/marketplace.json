@@ -1,5 +1,5 @@
 {
-  "name": "cross-model-review",
+  "name": "claudes-angels",
   "description": "Claude Code writes, Codex and Gemini review: a Gemini review plugin and the workflow rules that have Claude get every change checked by other models.",
   "owner": {
     "name": "pipamann",
@@ -13,7 +13,7 @@
       "author": {
         "name": "pipamann"
       },
-      "repository": "https://github.com/pipamann/cross-model-review",
+      "repository": "https://github.com/pipamann/claudes-angels",
       "license": "Apache-2.0",
       "keywords": ["gemini", "antigravity", "code-review", "second-opinion", "codex", "multi-model"]
     }
