@@ -29,7 +29,7 @@ Claude Code makes a change
    ▼
 Claude checks every finding against the code: fixes what holds up,
 rejects the rest with a reason, reruns Codex until it comes back clean,
-and tells you what came up.
+logs who found what, and tells you what came up.
 ```
 
 Why three reviews:
@@ -44,11 +44,24 @@ Why three reviews:
 
 The rules are in [rules.md](rules.md): when to review, what to rerun after a fix, and when to ask you.
 
+## Which reviewer pays off
+
+Claude logs every review round: which reviewers ran, who reported each finding, and what came of it (fixed,
+deferred, or rejected with a reason). Ask Claude which reviewer pays off, and it runs `claudes-angels report`,
+which sums the log up per reviewer and model: findings, how many held up, how many were rejected, and how many
+real problems a reviewer found that no other reviewer in the same round reported. That last number tells you
+whether a reviewer is worth its time and quota on your code; the average minutes and tokens per round stand next
+to it.
+
+The log is a JSON Lines file in `~/.local/state/claudes-angels/` on your machine. The report also lists the
+findings only one reviewer reported, with their titles and project folders, so the Claude session that runs it
+sees those from all your projects.
+
 ## What is in here
 
 | Path | What it is |
 | --- | --- |
-| `commands/`, `scripts/`, `prompts/` | The Gemini plugin: `/gemini:review` and `/gemini:big-picture` |
+| `commands/`, `scripts/`, `prompts/`, `bin/` | The plugin: `/gemini:review`, `/gemini:big-picture`, and the `claudes-angels` command for the finding log |
 | `rules.md` | The workflow, for your `~/.claude/CLAUDE.md` |
 | `SETUP.md` | Step-by-step setup, written for your agent |
 
@@ -112,7 +125,7 @@ traffic for that.
 
 ## Requirements
 
-- Claude Code, Node 20 or newer, git
+- Claude Code 2.1.91 or newer, Node 20 or newer, git
 - The Codex CLI, logged in with a ChatGPT plan or an OpenAI API key
 - The Antigravity CLI: signed in to a Google AI plan (macOS for now), or with a Gemini API key on macOS or Linux
   (reviews tested on macOS; the tests run on both). Not on Windows.
@@ -123,7 +136,7 @@ traffic for that.
 symlinks, Antigravity configuration in any spelling, git edge cases (staged changes, shallow clones, unrelated
 branches, a folder replaced by a file), what the report names as not fully reviewed, how a run's outcome is read,
 and, with a stand-in for agy, what agy gets: its own HOME, only absolute PATH entries, the prompt on stdin, and the
-standard mode.
+standard mode. They also check what the finding log accepts and how its report counts.
 
 ## License
 

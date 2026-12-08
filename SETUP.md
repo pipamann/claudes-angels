@@ -6,7 +6,8 @@ for a password or key in chat. Before you change one of their files, show them w
 
 ## 1. Check the basics
 
-`node --version` (20 or newer), `git --version` and `claude --version` must all work.
+`node --version` (20 or newer), `git --version` and `claude --version` (2.1.91 or newer, which runs a plugin's
+commands from its `bin/` folder) must all work.
 
 ## 2. Codex
 
@@ -43,8 +44,8 @@ claude plugin marketplace add pipamann/claudes-angels
 claude plugin install gemini@claudes-angels
 ```
 
-It adds `/gemini:review` and `/gemini:big-picture`. If the user already has another plugin named `gemini`,
-tell them: the two would clash.
+It adds `/gemini:review`, `/gemini:big-picture` and `claudes-angels`, the command you log each review round
+with. If the user already has another plugin named `gemini`, tell them: the two would clash.
 
 ## 5. The workflow
 

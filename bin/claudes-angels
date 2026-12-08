@@ -1,0 +1,3 @@
+#!/bin/sh
+# The finding log (scripts/findings.mjs). Claude Code puts a plugin's bin/ on the PATH of Claude's Bash tool.
+exec node "$(dirname "$0")/../scripts/findings.mjs" "$@"

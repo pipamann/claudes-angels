@@ -1,7 +1,7 @@
 {
   "name": "gemini",
-  "version": "0.1.0",
-  "description": "Gemini reviews for Claude Code: a bug review and a big-picture review (best practice, a simpler way, overbuilt parts) of your changes or plans, with Gemini 4 Neon as a read-only agent in Google's Antigravity CLI, on your Google AI plan or an API key.",
+  "version": "0.2.0",
+  "description": "Gemini reviews for Claude Code: a bug review and a big-picture review (best practice, a simpler way, overbuilt parts) of your changes or plans, with Gemini 4 Neon as a read-only agent in Google's Antigravity CLI, on your Google AI plan or an API key. Plus a finding log that shows which reviewer pays off.",
   "author": {
     "name": "pipamann",
     "url": "https://github.com/pipamann"
