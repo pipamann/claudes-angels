@@ -1,6 +1,6 @@
 # Claude's Angels
 
-![Codex and Gemini as robot detectives with magnifying glasses, a dashed outline with a question mark where a third Angel could stand, and Claude as an orange telephone saying "Good morning, Angels."](images/claudes-angels.jpg)
+![Claude's Angels as a 1970s TV title card: two winged tin robots with the OpenAI and Gemini logos on their chests strike the finger-gun pose, and a telephone with the Claude logo stands by. Starring Codex and Gemini, with Claude as Charlie.](images/claudes-angels.jpg)
 
 **Claude Code writes the code. Codex and Gemini review it. Claude checks what they find.**
 
