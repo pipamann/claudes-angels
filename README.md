@@ -4,10 +4,10 @@
 
 **Claude Code writes the code. Codex and Gemini review it. Claude checks what they find.**
 
-This is how I have Claude Code work with OpenAI's Codex and Google's Gemini. After every change, Claude asks both
-for a review on its own, checks each finding against the code, fixes what holds up and gives a reason for what it
-rejects. This repository holds the two pieces that takes: a Gemini plugin for Claude Code, and the rules that tell
-Claude when to use it.
+This is how I have Claude Code work with OpenAI's Codex and Google's Gemini. When a change is done, Claude
+asks for reviews on its own, more of them the riskier the change. It checks each finding against the code, fixes
+what holds up and gives a reason for what it rejects. This repository holds the two pieces that takes: a Gemini
+plugin for Claude Code, and the rules that tell Claude when to use it.
 
 ## Hand it to your agent
 
@@ -21,18 +21,18 @@ them to your `CLAUDE.md`. To do it by hand, follow [SETUP.md](SETUP.md) yourself
 ## How it works
 
 ```text
-Claude Code makes a change
-   │   then starts three reviews at once, in the background:
-   ├──► Codex    bug review           codex exec review
-   ├──► Gemini   bug review           /gemini:review
-   └──► Gemini   big-picture review   /gemini:big-picture
+Claude Code makes a change, then starts the reviews it needs
+   │   at once, in the background:
+   ├──► Codex    bug review           every code change
+   ├──► Gemini   big-picture review   normal and important changes
+   └──► Gemini   bug review           important changes
    ▼
 Claude checks every finding against the code: fixes what holds up,
-rejects the rest with a reason, reruns Codex until it comes back clean,
+rejects the rest with a reason, has Codex check the fixes once,
 logs who found what, and tells you what came up.
 ```
 
-Why three reviews:
+Why it works this way:
 
 - **Different models miss different bugs.** A second lab's model looks at the same diff with different blind
   spots.
@@ -41,8 +41,12 @@ Why three reviews:
   that 350 to 400 lines could go; the rework removed 354, and the tests and outputs stayed the same.
 - **Claude stays in charge.** Reviewers are wrong sometimes. Claude checks each finding in the code before acting
   on it, so you get a short list of real problems instead of three reports to read.
+- **Two rounds, then you decide.** A reviewer asked again and again keeps finding something, ever further from
+  what you asked for, and each round costs time and quota. So Codex checks the fixes once, and if real problems
+  are left, Claude asks you whether to fix them or ship as is.
 
-The rules are in [rules.md](rules.md): when to review, what to rerun after a fix, and when to ask you.
+The rules are in [rules.md](rules.md): which change gets which review, what to rerun after a fix, and when to
+ask you.
 
 ## Which reviewer pays off
 

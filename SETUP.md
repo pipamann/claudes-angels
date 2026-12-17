@@ -51,7 +51,7 @@ with. If the user already has another plugin named `gemini`, tell them: the two 
 
 Show the user [rules.md](rules.md). With their OK, append it to `~/.claude/CLAUDE.md` (create the file if it
 does not exist), or to a project's `CLAUDE.md` if they want it only there. This is the part that makes Claude
-ask for the reviews on its own after every change.
+ask for the reviews on its own: how many a change gets depends on what a bug in it would cost.
 
 ## 6. Try it
 

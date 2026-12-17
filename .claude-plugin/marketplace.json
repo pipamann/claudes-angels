@@ -1,6 +1,6 @@
 {
   "name": "claudes-angels",
-  "description": "Claude Code writes, Codex and Gemini review: a Gemini review plugin and the workflow rules that have Claude get every change checked by other models.",
+  "description": "Claude Code writes, Codex and Gemini review: a Gemini review plugin and the workflow rules that have Claude get its changes checked by other models.",
   "owner": {
     "name": "pipamann",
     "url": "https://github.com/pipamann"
