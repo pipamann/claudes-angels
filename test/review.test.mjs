@@ -338,6 +338,8 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'
   const settings = JSON.parse(fs.readFileSync(path.join(seen, "settings.json"), "utf8"));
   assert.equal(settings.agentMode, "");
   assert.deepEqual(settings.permissions.allow, [`read_file(${path.join(home, ".gemini")})`]);
+  // On an API key agy's Python tool asks for "unsandboxed", and a refusal without a deny rule ends the run.
+  for (const rule of ["command(*)", "unsandboxed(*)", "write_file(*)"]) assert.ok(settings.permissions.deny.includes(rule), rule);
   assert.ok(!fs.existsSync(sandbox.base), "the copy is deleted afterwards");
 });
 

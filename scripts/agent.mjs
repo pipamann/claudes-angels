@@ -20,9 +20,10 @@
 // - It reads only inside the copy and agy's own files: agy runs in its standard mode, which refuses
 //   every other read in a headless run (the auto mode it would pick reads anywhere), and that ends the run.
 // - Deny rules block shell commands, file writes, URL fetches and MCP tools; a denied call only
-//   returns an error to the model. agy counts its Python tool (run_workflow) as a command, so that is
-//   refused too (tested with agy 1.5.25). agy's web search cannot be switched off: its queries go to Google,
-//   like the code itself.
+//   returns an error to the model. That includes agy's Python tool (run_workflow): on a plan agy counts
+//   it as a command, on an API key it asks for "unsandboxed" instead. Without a rule for that, the
+//   standard mode refuses it as well, but ends the run without a review (agy 1.5.32). agy's web search
+//   cannot be switched off: its queries go to Google, like the code itself.
 // - Paid AI credits stay off, so a used-up plan stops instead of costing money.
 
 import { spawn } from "node:child_process";
@@ -80,7 +81,7 @@ function agySettings({ home, model, onPlan }) {
       // outside the allowed paths would end the run. Nothing else in HOME is allowed, so the keychain
       // link in Library stays out of reach in any spelling, and the deny rule repeats that.
       allow: [`read_file(${path.join(home, ".gemini")})`],
-      deny: [`read_file(${path.join(home, "Library")})`, "command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
+      deny: [`read_file(${path.join(home, "Library")})`, "command(*)", "unsandboxed(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
     }
   };
 }
